@@ -3,6 +3,48 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.16.1 — 2026-11-29
+
+### 修复：大会话压缩抛 RangeError（栈溢出）；压力压缩被引擎自身的低估吞掉
+
+**症状**（`session-8ec2b056`，standard 预设，1M 窗口）：
+
+- 手动 `/compact` **4.3 秒**后失败：`compaction/end.error = "Maximum call stack size exceeded"`，
+  用户看到「Compaction could not produce a useful summary」；
+- 自 2026-11-27 一次成功分块压缩之后，两天里 **0 次自动压缩**（只有 10 次 L1 `compaction/prune`），
+  上下文从 ~560K 涨到 1.05M+；期间同一个 400 被 `llm-retry` 重试到 **2,273 次**
+  （该 provider 的 `retryPolicy: mode always` 属 profile 配置，本次按用户要求**未改**）。
+
+**根因**：
+
+1. **官方单次摘要在超大输入上抛 RangeError**：surface 约 1,401 节点 / 2,106,389 字符时，
+   官方单次摘要路径 4.3 秒内抛 `Maximum call stack size exceeded`（没有写出 `compaction/summary`），
+   而**同一份输入走分块摘要是正常的**（离线用官方 `Session` 加载真实日志验证）。
+2. **官方引擎的压力判据会再判一次阈值**：插件 1.16.0 已用 `max(估算, provider 上报)` 做决策，
+   但 `compactIfNeeded('pressure')` 内部的 `compactPressure` 又用自己的 `tokenMeter.measure()`
+   判阈值；低估时直接 `return null`（不写任何事件）→ 插件「决定要压」而引擎「什么都没做」。
+3. **1.16.0 的兜底只认「上下文超限」**：`RangeError` 不属于超限，所以没有回退分块，压缩直接被判死。
+
+**修复**：
+
+- 新增「单次摘要输入上限」`DEFAULT_SINGLE_SHOT_MAX_TOKENS = 250,000`：超过就直接分块；
+  单段上限从 400K 收敛到 120K（降低踩到提供方/客户端极端路径的概率）。
+- 单次摘要抛 `RangeError`（栈溢出）也按「可回退」处理 → 回退分块，并按 **session** 记住，
+  后续该会话直接分块，不再每次先花几秒撞一遍。
+- 压力路径兜底：插件判 COMPACT 但引擎返回 `null`，且 provider 上报压力 ≥ 阈值 →
+  强制 `compactIfNeeded('context-overflow')`（该路径不看阈值）。
+- 压缩失败时把 `error.stack` 记到 debug 日志，便于以后定位官方内部路径。
+
+**验证**：
+
+- 单测 **383/383**（新增：超过单次上限直接分块、RangeError 回退与会话记忆、
+  压力空转兜底、无提供方证据时不强制）。
+- 离线用官方 `Session` 加载真实日志（1,401 节点 / 2,106,389 字符）：分块路径正常产出摘要
+  （段上限 120K → 5 段，每段请求估算均 < 1M 窗口）。
+- 沙箱真实 Loader + mock provider（用 1.2M 字符 system prompt 把输入顶过单次上限）：
+  请求 400 → **没有出现官方单次（full-replay）请求** → 分段摘要 → 结构化总摘要 → 原请求重试 **200**。
+- 该会话本身仍需重启 app 后触发一次压缩才会「瘦身」；本轮未改动 profile 的 `retryPolicy`（按用户要求）。
+
 ## 1.16.0 — 2026-11-27
 
 ### 新能力：400 上下文超限自动触发压缩；压缩请求自身超窗时改用分块摘要

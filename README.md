@@ -252,7 +252,11 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 **批处理（一次性断点）**：历史替换会让「从第一个被替换 token 起」的前缀缓存失效。所以 L2 不拆成「先修剪、下轮再摘要」——官方 `compactIfNeeded('pressure')` 在**同一个压缩事务**（一次 `compaction/start` … `compaction/end`）里先剪全部、再摘要，只换一次表层；L1 按需修剪，从新到旧替换、省够就停（剪得越靠前，失效的前缀缓存越多，「省够就停」同时降低不可逆损失与缓存代价）；自动模式下 L1 / L2 都在**同一个 `agent/pre-step`**（下一次请求发出前）完成，下一次请求看到的是最终表层，因此只产生一个缓存断点。
 
-**压力取「估算」与「提供方报告的用量」的较大值**：`tokenMeter.measure()` 在 usage 锚点不可用时会退回 `chars/4` 启发式（中文 / JSON 会低估）。只看估算可能让压力判定偏低、该压时不压，所以判定压力取 `max(measure().totalTokens, contextPressure().pressureTokens)`——后者由提供方返回，不会低于真实 prompt 大小，取大只会更早压、不会更晚。每次决策（`tier` / `reason` / `total` / `measured` / `provider` / `baseline` / `pressedBy`）都会写日志，并进入 `get` RPC 的 `lastDecision`，用于回答「这一轮为什么没压」。
+**压力取「估算」与「提供方报告的用量」的较大值**：`tokenMeter.measure()` 在 usage 锚点不可用时会退回 `chars/4` 启发式（中文 / JSON 会低估）。只看估算可能让压力判定偏低、该压时不压，所以判定压力取 `max(measure().totalTokens, contextPressure().pressureTokens)`——后者由提供方返回，不会低于真实 prompt 大小，取大只会更早压、不会更晚。
+
+**引擎空转兜底**：官方 `compactPressure` 内部还会用自己的 `tokenMeter.measure()` 再判一次阈值；那个估算低估时会直接 `return null`（不写任何事件）。所以当插件判定 COMPACT、引擎却空转、而提供方上报的 prompt 大小已经越过阈值时，插件会强制改走 `context-overflow` 路径（该路径不看阈值，只保留最后一个节点，必然能选出可压缩范围）。
+
+每次决策（`tier` / `reason` / `total` / `measured` / `provider` / `baseline` / `pressedBy`）都会写日志，并进入 `get` RPC 的 `lastDecision`，用于回答「这一轮为什么没压」。
 
 **动作行的预警后缀**：压力 ≥ 有效窗口 90% 时，面板那一行显示「上下文即将用尽」。
 
@@ -266,6 +270,11 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 2. **预算外，或单次仍超窗**：把被压缩消息转成纯文本 transcript → 按「窗口 − 摘要输出预留 − 工具 schema − 指令余量」切段 → 逐段用 `ctx.llm.stream` 出小摘要（输出上限 8K、不带工具 schema）→ 段摘要足够小就直接拼、放不下再逐级合并 → 最后把「系统提示 + 汇总」交给**官方原 summarizer** 出结构化 checkpoint；
 3. **段内再次超窗**：二分该段重试（深度 ≤ 6）；单条消息就超预算时头尾截断并标注（只影响本次摘要输入，不改会话）；模型调用总次数有上限（48 次）。
    整个压缩仍是**一个事务**（一次 `compaction/start` … `compaction/end`、一次表层替换）；任何一步走到上限都**失败退出**，绝不写半截摘要。
+
+**两个硬保护**：
+
+- **单次摘要输入上限 250K tokens**：超过就直接分块。官方单次请求在超大输入（约 2.1M 字符）上会抛 `RangeError: Maximum call stack size exceeded`（已验证：同一份输入分块正常）；因此大会话不再尝试单次，段上限也收敛到 120K。
+- **`RangeError` 也按「可回退」处理**：单次摘要抛栈溢出时回退分块，并**记住该会话**（后续直接分块），不再每次先浪费几秒撞一遍。
 
 覆盖所有入口：自动压力压缩（L2）、溢出恢复（L3）、手动 `/compact`（面板按钮与打字命令）与切模型的压力检查都走同一个 `summarize`，所以「Compaction could not produce a useful summary」这类自身超窗失败在四条路径上一并消失。
 

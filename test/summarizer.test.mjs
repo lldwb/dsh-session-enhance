@@ -175,14 +175,17 @@ test('summarizer：resolveChunkBudget 窗口太小/缺窗口时返回 undefined'
   assert.equal(resolveChunkBudget({ contextWindow: 4_000, summaryMaxTokens: 1_000 }), undefined);
 });
 
-test('summarizer：resolveChunkBudget 按窗口扣预留与工具后取一半', () => {
+test('summarizer：resolveChunkBudget 按窗口扣预留与工具后取一半，并带单次上限', () => {
   const budget = resolveChunkBudget({ contextWindow: 100_000, summaryMaxTokens: 10_000, toolsTokens: 5_000 });
   assert.ok(budget !== undefined);
   const expectedAvailable = 100_000 - 10_000 - 5_000 - DEFAULT_INSTRUCTION_RESERVE_TOKENS;
   assert.equal(budget.available, expectedAvailable);
-  assert.equal(budget.segmentTokens, Math.floor(expectedAvailable * 0.5));
+  assert.equal(budget.segmentTokens, Math.min(120_000, Math.floor(expectedAvailable * 0.5)));
   assert.equal(budget.mapMaxTokens > 0, true);
   assert.equal(budget.maxSplitDepth > 0, true);
+  // 单次摘要上限远低于窗口：大会话直接分块，不再撞官方单次路径。
+  assert.equal(budget.singleShotMaxTokens, 250_000);
+  assert.ok(budget.singleShotMaxTokens < 1_048_576);
 });
 
 test('summarizer：单段（预算内）仍走一次 map + 一次官方总摘要，并去掉 llmStreamCall 标记', async () => {
@@ -348,7 +351,7 @@ test('summarizer：取消信号在进入时立刻生效', async () => {
   );
 });
 
-test('summarizer：真实事故规模（1M 窗口 / 2,008,140 字符正文）切 2 段即可', () => {
+test('summarizer：真实事故规模（1M 窗口 / 2,008,140 字符正文）按 120K 段上限切 5 段', () => {
   // 取自 session-8ec2b056 失败现场：surface 1,401 节点 / 2,106,389 字符，其中
   // system 头 98,249 字符；167 个工具 schema 约 34K tokens；compaction-basic 默认 maxTokens 65,536。
   const budget = resolveChunkBudget({
@@ -363,7 +366,7 @@ test('summarizer：真实事故规模（1M 窗口 / 2,008,140 字符正文）切
   const perLine = Math.ceil(2_008_140 / lineCount);
   for (let index = 0; index < lineCount; index += 1) lines.push('x'.repeat(perLine));
   const segments = planSegments(lines, budget.segmentTokens * 4);
-  assert.equal(segments.length, 2);
+  assert.equal(segments.length, 5);
   // 每段请求（段文本 + 8K 输出 + 指令）都落在 1M 窗口内。
   for (const segment of segments) {
     const estimated = Math.ceil(segment.length / 4) + budget.mapMaxTokens + DEFAULT_INSTRUCTION_RESERVE_TOKENS;

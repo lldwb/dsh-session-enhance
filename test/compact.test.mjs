@@ -921,3 +921,91 @@ test('driver：决策的诊断字段进入 statusFor（事后可查「为什么�
   assert.equal(status.lastDecision.providerPressureTokens, 900_000);
   assert.equal(status.lastDecision.baselineKind, 'usage');
 });
+
+test('driver：超过单次摘要上限时不再尝试官方单次（直接分块）', async () => {
+  const llmCalls = [];
+  const env = makeDriverEnvironment({ auto: false, services: { llm: makeStreamingLlm(llmCalls) } });
+  const agent = makeSummarizableAgent({ window: 400_000 });
+  let originalCalls = 0;
+  env.engine.summarize = async () => {
+    originalCalls += 1;
+    return makeSummaryResult();
+  };
+  env.engine.config = { maxTokens: 1024 };
+  env.driver.ensureSummarizer(agent);
+
+  const messages = [];
+  for (let index = 0; index < 6; index += 1) {
+    messages.push({ role: 'user', content: [{ type: 'text', text: 'q'.repeat(200_000) }] });
+  }
+  const result = await env.engine.summarize({ messages }, agent);
+
+  // 官方单次只被当作「总摘要」调用一次，没有先撞一次 300K tokens 的大请求。
+  assert.equal(originalCalls, 1);
+  assert.ok(llmCalls.length >= 2, `expected segment calls, got ${llmCalls.length}`);
+  assert.equal('llmStreamCall' in result, false);
+});
+
+test('driver：官方单次抛 RangeError（栈溢出）时回退分块，并记住该会话', async () => {
+  const llmCalls = [];
+  const env = makeDriverEnvironment({ auto: false, services: { llm: makeStreamingLlm(llmCalls) } });
+  const agent = makeSummarizableAgent({ window: 400_000 });
+  let originalCalls = 0;
+  let throwOnce = true;
+  env.engine.summarize = async () => {
+    originalCalls += 1;
+    if (throwOnce) {
+      throwOnce = false;
+      throw new RangeError('Maximum call stack size exceeded');
+    }
+    return makeSummaryResult();
+  };
+  env.engine.config = { maxTokens: 1024 };
+  env.driver.ensureSummarizer(agent);
+
+  const small = { messages: [{ role: 'user', content: [{ type: 'text', text: 'w'.repeat(400) }] }] };
+  const first = await env.engine.summarize(small, agent);
+  assert.equal(originalCalls, 2, 'failed single-shot + final synthesis');
+  assert.ok(llmCalls.length >= 1);
+  assert.equal('llmStreamCall' in first, false);
+
+  // 第二次：会话已被记住 → 不再尝试单次，官方只做总摘要。
+  const callsBefore = originalCalls;
+  const llmBefore = llmCalls.length;
+  const second = await env.engine.summarize(small, agent);
+  assert.equal(originalCalls, callsBefore + 1, 'only the final synthesis call');
+  assert.ok(llmCalls.length > llmBefore);
+  assert.equal('llmStreamCall' in second, false);
+});
+
+test('driver：引擎压力路径空转但提供方压力越线时，强制走 context-overflow 压缩', async () => {
+  const env = makeDriverEnvironment({ auto: true, totalTokens: 500_000, providerPressure: 900_000 });
+  const agent = makeAgent();
+  const triggers = [];
+  env.engine.compactIfNeeded = async (_agent, trigger) => {
+    triggers.push(trigger);
+    if (trigger === 'pressure') return null; // 官方引擎自己低估 → 空转
+    return { shadowedSeqs: [1, 2], shadowedTokenCount: 900_000 };
+  };
+
+  const outcome = await env.driver.runAutoTier(agent, { aborted: false });
+
+  assert.deepEqual(triggers, ['pressure', 'context-overflow']);
+  assert.equal(outcome.compacted, true);
+  assert.equal(outcome.tier, TIER.COMPACT);
+});
+
+test('driver：引擎压力路径空转且没有提供方压力证据时不强制压缩', async () => {
+  const env = makeDriverEnvironment({ auto: true, totalTokens: 900_000, providerPressureEnabled: false });
+  const agent = makeAgent();
+  const triggers = [];
+  env.engine.compactIfNeeded = async (_agent, trigger) => {
+    triggers.push(trigger);
+    return null;
+  };
+
+  const outcome = await env.driver.runAutoTier(agent, { aborted: false });
+
+  assert.deepEqual(triggers, ['pressure']);
+  assert.equal(outcome.compacted, false);
+});

@@ -194,6 +194,8 @@ function createHarness(options = {}) {
 
   const controller = createOffpeakController({
     getAgents: () => agentsService,
+    // 单测里关掉「官方二次尝试」的延迟（否则要推进假定时器）。
+    officialRetryDelayMs: 0,
     store,
     readSchedule: () => schedule.value,
     logger: {
@@ -870,7 +872,7 @@ test('被暂停打断：官方不可用 → 回退写明「高峰暂停」的消
   harness.controller.reconcile();
   await harness.flush();
 
-  assert.equal(harness.prompts.length, 1, '先试过官方');
+  assert.equal(harness.prompts.length, 2, '先试过官方（初次 + 延迟重试各一次）');
   assert.equal(state.followups.length, 1, '官方失败后回退消息');
   const message = state.followups[0];
   assert.equal(message.role, 'user');
@@ -1149,4 +1151,32 @@ test('status 契约字段齐全且禁用时仍给下一次切换', async () => {
   assert.equal(status.nextChangeAt, wallClockToEpoch({ year: 2026, month: 11, day: 24, hour: 12, minute: 0 }, 'Asia/Shanghai'));
   assert.deepEqual(Object.keys(status.cover).sort(), ['agent', 'held', 'interrupted', 'queued', 'running']);
   assert.equal(status.serverNow, PEAK_NOW);
+});
+
+test('唤醒优化：官方第一次拒绝、延迟重试接受 → 不发消息', async () => {
+  let calls = 0;
+  const harness = createHarness({
+    sessionController: {
+      handle: async () => {
+        calls += 1;
+        if (calls === 1) throw Object.assign(new Error('session/agent-busy'), { code: 'session/agent-busy' });
+        return { accepted: true };
+      }
+    }
+  });
+  harness.store.setEnabled('s1', true);
+  const { state, agent } = harness.addAgent({ id: 's1', openTurnStartSeq: 13 });
+  state.phase = 'running';
+  harness.attach();
+  await harness.flush();
+  state.phase = 'idle';
+  harness.emit('agent/status', { agent, status: 'idle' });
+  await harness.flush();
+  harness.clock.now = IDLE_NOW;
+  harness.controller.reconcile();
+  await harness.flush();
+
+  assert.equal(calls, 2, '官方被尝试两次');
+  assert.equal(state.followups.length, 0, '第二次官方接受后不该再发消息');
+  assert.equal(harness.controller.status('s1').cover.interrupted, false);
 });

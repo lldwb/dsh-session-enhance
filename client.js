@@ -2456,6 +2456,13 @@ window.__ModuleLoader__.load({
     let contextBreakerOpen = false;
     let contextLastDecision = null;
     let contextLastPruned = 0;
+    /**
+     * 「即将用尽」的**绝对剩余量**告警线（1.34.0）。
+     *
+     * 纯比例（0.9）在大窗口下太晚：1M 窗口的 10% 是 10 万 tokens，工具密集一轮就能吃掉，
+     * 等到 90% 才提示等于没提示。所以再给一条绝对判据：剩余不足 128k tokens 就预警。
+     */
+    const CONTEXT_NEAR_LIMIT_REMAINING_TOKENS = 128 * 1024;
     let contextAutoProbeSession = '';
     let contextObserver = null;
     let contextInterval = null;
@@ -2665,11 +2672,17 @@ window.__ModuleLoader__.load({
       const autoText =
         contextAutoCompact === true ? t('context.autoOn') : contextAutoCompact === false ? t('context.autoOff') : '';
       // 「即将用尽」预警（对齐 Claude Code 的多级预警）：压力 ≥ 有效窗口的预警比例时提示。
-      const nearLimit =
-        contextAutoEffectiveWindow !== null &&
-        contextAutoEffectiveWindow > 0 &&
-        contextPressureTokens !== null &&
-        contextPressureTokens / contextAutoEffectiveWindow >= (contextWarningRatio ?? 0.9);
+      const windowSize = contextAutoEffectiveWindow !== null && contextAutoEffectiveWindow > 0
+        ? contextAutoEffectiveWindow
+        : null;
+      const byRatio = windowSize !== null
+        && contextPressureTokens !== null
+        && contextPressureTokens / windowSize >= (contextWarningRatio ?? 0.9);
+      // 1.34.0：绝对剩余量判据——大窗口下比例预警来得太晚（1M 的 10% 只有 10 万 tokens）。
+      const byRemaining = windowSize !== null
+        && contextPressureTokens !== null
+        && windowSize - contextPressureTokens <= CONTEXT_NEAR_LIMIT_REMAINING_TOKENS;
+      const nearLimit = byRatio || byRemaining;
       const baseLabel = contextActionState.note === '' ? t('context.compactRow') : contextActionState.note;
       const suffix = [];
       if (contextActionState.note === '') {

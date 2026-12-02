@@ -2749,6 +2749,28 @@ window.__ModuleLoader__.load({
      * @param {(key: string, params?: any) => string} t - 词典绑定。
      * @returns {Promise<void>} 完成。
      */
+    /**
+     * 取最近一次压缩失败的原始原因与建议（1.35.0）。
+     *
+     * 官方只回一句 "could not produce a useful summary"，而底层可能是 429/503 限流、
+     * 上下文超窗、或用户主动中止——三者的下一步完全不同，混成一句用户只能反复点压缩。
+     *
+     * @param {any} rpc - 连接 RPC。
+     * @param {string} sessionId - 会话 id。
+     * @returns {Promise<{ kind?: string, message?: string, advice?: string } | null>} 诊断；拿不到返回 null。
+     */
+    async function fetchCompactionDiagnosis(rpc, sessionId) {
+      try {
+        if (rpc === undefined || rpc === null || typeof rpc.call !== 'function') return null;
+        const result = await rpc.call(CONTEXT_RPC_CHANNEL, 'lastError', { sessionId });
+        const value = result !== null && typeof result === 'object' && result.ok === true ? result.value : undefined;
+        const diagnosis = value !== null && typeof value === 'object' ? value.diagnosis : undefined;
+        return diagnosis !== null && typeof diagnosis === 'object' ? diagnosis : null;
+      } catch {
+        return null;
+      }
+    }
+
     async function runContextCompact(ctx, t) {
       if (contextActionState.busy) return;
       if (activeContextSessionId === '') {
@@ -2795,7 +2817,17 @@ window.__ModuleLoader__.load({
             error !== null && typeof error === 'object' && typeof error.code === 'string'
               ? error.code
               : 'FAILED';
-          setContextNote(contextNoteForCode(t, code), ctx, t);
+          const base = contextNoteForCode(t, code);
+          // 1.35.0：同一条 SUMMARY_FAILED 底下可能是限流、超窗或用户中止；
+          // 拉一次诊断把真实原因与建议一起显示，别让用户反复点压缩。
+          const diagnosis = await fetchCompactionDiagnosis(rpc, activeContextSessionId);
+          setContextNote(
+            diagnosis !== null && diagnosis.advice !== undefined && diagnosis.advice !== ''
+              ? `${base} · ${diagnosis.advice}`
+              : base,
+            ctx,
+            t
+          );
         }
       } catch {
         setContextNote(t('context.transport'), ctx, t);

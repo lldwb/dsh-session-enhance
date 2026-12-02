@@ -3,6 +3,39 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.19.0 — 2026-12-02
+
+### 修：「Compaction could not produce a useful summary」——多数不是压缩逻辑的错
+
+**实测依据**（跨 7 个会话统计近 6 小时的压缩事件）：
+
+| 现象 | 次数 |
+|---|---|
+| `429 Upstream rate limit exceeded` | 3 |
+| `503 Service temporarily unavailable` | 5 |
+| `502 Upstream service temporarily unavailable` | 1 |
+| `This operation was aborted` / `Request aborted` | 2 |
+
+**近期 9 次压缩失败里 8 次是 429/503**——用户看到的统一文案「could not produce a useful summary」
+绝大多数并不是摘要质量差，而是**模型服务当时不可用**；官方只给一次机会（`compactionRetries` 默认 1，
+且不为 5xx 单独退避），于是几百毫秒的限流窗口就让整次压缩白费、上下文继续上涨。
+
+**改动**：
+
+1. **暂时性上游失败自动退避重试**（`callEngine`）：429 / 5xx / 连接错误最多试 3 次，
+   指数退避 0.8s → 1.6s（带 ±25% 抖动，避免多会话同时重试再次撞限流）；
+   **abort / 上下文超窗 / 摘要无用不重试**（重试必然再失败，或用户已主动取消）。
+2. **失败原因可见**：新增 `lastCompactionError`（读最近一条 `compaction/end.error` 并分类为
+   `UPSTREAM_TRANSIENT` / `OVERFLOW` / `ABORTED` / `SUMMARY_UNUSABLE`），经新 RPC `lastError`
+   暴露给浏览器半；手动压缩失败时把「真实原因 + 建议」一起显示，而不是只给一个 code。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"` → 404 tests / 404 pass / 0 fail；
+- 新增 `test/compact-retry.test.mjs`（3 条）：暂时性判据（429/503/502/连接错误 vs abort/超窗/摘要无用）、
+  退避指数增长与上限、抖动范围；
+- 新增 `test/compaction-diagnosis.test.mjs`（5 条）：四类失败各自归位、互斥且覆盖全部现场错误。
+
 ## 1.18.0 — 2026-12-02
 
 ### 改：阈值保持官方默认，改为补两处「压缩逻辑」缺口

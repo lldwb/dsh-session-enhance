@@ -74,21 +74,21 @@ export const SETTINGS_NAMESPACE = name;
  * - `autoCompact`：分级自动压缩总开关，**默认关闭**；volatile ⇒ 设置页保存后原地热更新，
  *   下一次 `agent/pre-step` 立即按新值执行，不需要重启。
  *   **5.3.0 起语义变了**：关闭 = 交还官方自动压缩（80% 兜底照常工作），而不是「什么都不压」。
- * - `pruneRatio`：L1 微压缩阈值（占有效窗口），默认 **0.5**；volatile。
- * - `compactRatio`：L2 深度压缩阈值，默认 **0.7**；volatile。
+ * - `pruneRatio`：L1 微压缩阈值（占有效窗口），默认 **0.6**；volatile。
+ * - `compactRatio`：L2 深度压缩阈值，默认 **0.8**；volatile。
  *
- * 1.31.0 把默认值从 0.6 / 0.8 前移到 0.5 / 0.7：真实事故（会话 8ec2b056，窗口 1,048,576）里
- * 0.8 阈值意味着 838,861 tokens 才压缩，而单轮工具输出能从 83 万一口气冲到 103 万——
- * 摘要请求自己就顶满窗口，于是 400 超限 / 超时（用户看到的是 manual compaction timed out）。
- * 提前压才有空间把摘要请求发出去。
+ * 1.33.0：**不再用「提前压」来规避超窗**（用户要求：阈值不许前移，只优化压缩逻辑）。
+ * 压缩在临界点失败的真正原因不是触发太晚，而是**摘要请求按构造要重放整个被压范围**——
+ * 只要范围贴着窗口，这个请求自己就会超窗。正确修法是在请求侧按预算裁剪/分块（见
+ * `lib/compact/summarizer.mjs` 的 `resolveChunkBudget` 与单次预判），而不是把触发点往前挪。
  *
  * 两个比例都会被收敛到合法区间（0,1]，且 `pruneRatio` 不允许 ≥ `compactRatio`
  * （否则 L1 永不触发）——收敛逻辑在 `lib/compact/tiers.mjs` 的 `resolveTier`。
  */
 export const Config = z.object({
   autoCompact: z.boolean().default(false).volatile(),
-  pruneRatio: z.number().default(0.5).volatile(),
-  compactRatio: z.number().default(0.7).volatile(),
+  pruneRatio: z.number().default(0.6).volatile(),
+  compactRatio: z.number().default(0.8).volatile(),
 });
 
 export { BUILD };
@@ -106,8 +106,8 @@ export function apply(ctx, config) {
 
   /** 两个阈值同样每次读最新值（设置页保存后热更新）。 */
   const readTierRatios = () => ({
-    pruneRatio: readOption(config, 'pruneRatio', 0.5),
-    compactRatio: readOption(config, 'compactRatio', 0.7),
+    pruneRatio: readOption(config, 'pruneRatio', 0.6),
+    compactRatio: readOption(config, 'compactRatio', 0.8),
   });
 
   const lookup = buildLookupTool(ctx);

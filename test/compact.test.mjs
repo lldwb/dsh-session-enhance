@@ -80,16 +80,15 @@ test('tiers：effectiveWindow = 窗口 − 输出预留', () => {
 test('tiers：resolveTier 在两级阈值处切换（1M 窗口，余量不构成约束）', () => {
   const base = { contextWindow: 1_000_000, maxTokens: 0 };
   // 压力预算 = 1,000,000 − 0 − 65,536 = 934,464；两级阈值取 min(窗口×比例, 预算)。
-  // 1.31.0：默认比例前移到 0.5 / 0.7（原 0.6 / 0.8）——真实会话在 0.8 阈值下从 83 万
-  // 一口气涨到 103 万，摘要请求自己超窗（manual compaction timed out）。
-  assert.equal(resolveTier({ ...base, totalTokens: 499_999 }).tier, TIER.NONE);
-  assert.equal(resolveTier({ ...base, totalTokens: 500_000 }).tier, TIER.PRUNE);
-  assert.equal(resolveTier({ ...base, totalTokens: 699_999 }).tier, TIER.PRUNE);
-  assert.equal(resolveTier({ ...base, totalTokens: 700_000 }).tier, TIER.COMPACT);
+  // 1.33.0：阈值保持官方默认 0.6 / 0.8（用户要求不前移，只优化压缩逻辑本身）。
+  assert.equal(resolveTier({ ...base, totalTokens: 599_999 }).tier, TIER.NONE);
+  assert.equal(resolveTier({ ...base, totalTokens: 600_000 }).tier, TIER.PRUNE);
+  assert.equal(resolveTier({ ...base, totalTokens: 799_999 }).tier, TIER.PRUNE);
+  assert.equal(resolveTier({ ...base, totalTokens: 800_000 }).tier, TIER.COMPACT);
   assert.equal(resolveTier({ ...base, totalTokens: 1_000_000 }).tier, TIER.COMPACT);
   // 阈值本身也暴露出来（客户端 tooltip 用）。
-  assert.equal(resolveTier({ ...base, totalTokens: 0 }).pruneThresholdTokens, 500_000);
-  assert.equal(resolveTier({ ...base, totalTokens: 0 }).compactThresholdTokens, 700_000);
+  assert.equal(resolveTier({ ...base, totalTokens: 0 }).pruneThresholdTokens, 600_000);
+  assert.equal(resolveTier({ ...base, totalTokens: 0 }).compactThresholdTokens, 800_000);
 });
 
 test('tiers：阈值按官方公式被 headroom 夹住（小窗口）', () => {

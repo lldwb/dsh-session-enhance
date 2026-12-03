@@ -3,6 +3,50 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.37.0 — 2026-12-03
+
+### 修：`retryPolicy.mode: "always"` 把「上下文超限」当可重试，重试 1623 次把会话卡死
+
+**现场**（2026-12-03 00:38，**两个会话同时**卡死，用户手动中止）：
+
+| 会话 | 最后回合 | 重试次数 | 最后状态 |
+|---|---|---|---|
+| 6b630cba | turn 633 step 5 | **1623 次**（10 秒一次） | `turn/end {aborted, user}` |
+| 8aa0c69b | turn 157 step 7 | **649 次** | `turn/end {aborted, user}` |
+
+两次的失败完全相同：
+
+```
+400 {"error":{"message":"Your request resulted in more tokens than this model's maximum
+context length allows. Please reduce the length of the messages or run compaction."}}
+code: CONTEXT_WINDOW_EXCEEDED
+```
+
+**根因（两层）**：
+
+1. **profile 的 `llm-pi-ai.retryPolicy.mode` 是 `always`**：它把 `CONTEXT_WINDOW_EXCEEDED`
+   当成可重试错误。可这个错**永远不可能靠重试成功**——请求本身比窗口大，重试一万次也一样。
+   于是 10 秒一轮重试到用户中止（`policyKey: ["always",500,10000,0.1]`）。
+2. **L3 溢出恢复收不到这个错**：它挂在 `agent/request-error`，而该事件在 retry 层就被消化了，
+   永远不派发。所以插件那套「超限 → 压缩 → 重试」根本没机会跑（同一会话里 93 次 L1 prune
+   在跑、27 次 compaction 发生过，但这一轮 0 次）。
+
+**改动**：新增 `session/event` 监听 `onSessionEvent()`——从 `llm/retry` 里识别超限失败并
+**主动压缩一次**（同一 agent 同一轮最多 2 次，跨轮重置）。压缩会改变 surface，后续重试的请求
+真的变小，才有机会成功；压缩失败只记 warn，不影响 retry 链。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"` → 413 tests / 413 pass / 0 fail；
+- 新增 `test/compact-retry-storm.test.mjs`（5 条）：超限触发、同轮限 2 次、跨轮重置、
+  限流类不触发（压缩治不了限流）、非 `llm/retry` 事件不受影响。
+
+### 建议（需要用户决定，本版未改 profile）
+
+把 `llm-pi-ai` 的 `retryPolicy` 从 `always` 改掉，或至少让 `CONTEXT_WINDOW_EXCEEDED` 不参与重试。
+插件侧的主动压缩是**兜底**，能救回会话，但每轮仍会先吃几次无效重试——根治要改 profile。
+
+
 ## 1.19.1 — 2026-12-02
 
 ### 修：会话到 80%+ 却不自动压缩——压缩只挂在「发请求前」，空闲时不触发

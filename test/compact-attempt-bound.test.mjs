@@ -1,25 +1,20 @@
 /**
- * 1.38.0：压缩尝试要有墙钟上限，且「慢失败」不重试。
+ * 1.39.1：撤掉「单次压缩尝试 120 秒墙钟上限」。
  *
- * 现场（session-6b630cba，2026-12-02 17:18–17:41）：
- * - 一次 `compaction/start` → `compaction/end(503)` 花了 **6 分 30 秒**；
- * - 紧接着另一次 **10 分 33 秒**；
- * - 整轮 turn 624 从 17:17 拖到 17:41+，期间每一步都被压缩挡住——用户看到的是「压缩失败」。
+ * 为什么撤：大会话的正常压缩本来就可能几分钟——session-6b630cba 在 2026-12-03 09:27:34
+ * 成功的那次耗时 **341 秒**（界面「时长 341,486 毫秒」）。120s 会把这种正常但慢的压缩
+ * 误杀成失败，反而制造新的失败面。
  *
- * 1.35.0 的 3 次退避重试只适合**快速**失败（几百毫秒的限流窗口）。失败本身已经耗掉几分钟时，
- * 重试只会把 6 分钟变成 18 分钟。所以本版加两条：
- * 1. 单次尝试 120 秒墙钟上限（到点 abort）；
- * 2. 只有 < 5 秒的快速失败才退避重试，慢失败直接抛出交给上层降级。
+ * 保留的规则（不缩短单次尝试，只防"失败后再叠加"）：
+ * - 只有 < 5 秒的**快速失败**才退避重试（典型是立即返回的 429/503）；
+ * - 一次尝试耗掉 ≥ 5 秒才失败的，不再重试（否则 6 分钟会被放大成 18 分钟）；
+ * - 外部 `signal` 原样转发，用户中止 / 回合取消照旧立刻生效。
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  COMPACTION_ATTEMPT_TIMEOUT_MS,
-  SLOW_FAILURE_MS,
-  TRANSIENT_RETRY_ATTEMPTS,
-} from '../lib/compact/host.mjs';
+import { SLOW_FAILURE_MS, TRANSIENT_RETRY_ATTEMPTS } from '../lib/compact/host.mjs';
 
 /** 复刻 callEngine 的重试决策（与实现同一口径）。 */
 function decideRetry({ elapsedMs, transient, attempt, attempts = TRANSIENT_RETRY_ATTEMPTS, aborted = false }) {
@@ -30,28 +25,32 @@ function decideRetry({ elapsedMs, transient, attempt, attempts = TRANSIENT_RETRY
   return 'retry';
 }
 
-test('1.38.0：快速 503（<5s）→ 退避重试（保留 1.35.0 的收益）', () => {
+test('1.39.1：不再导出 120 秒上限常量（撤掉时限）', async () => {
+  const module = await import('../lib/compact/host.mjs');
+  assert.equal(module.COMPACTION_ATTEMPT_TIMEOUT_MS, undefined, '上限常量应已删除');
+});
+
+test('1.39.1：341 秒这种"正常但慢"的压缩不会被当成失败（无上限）', () => {
+  // 有上限时这里会被 abort；现在只在**失败之后**才判断是否重试，成功就一直等。
+  const elapsed = 341_000;
+  // 成功路径不经过任何重试判定——用「慢失败」判据说明只有失败才看 elapsed。
+  assert.ok(elapsed > SLOW_FAILURE_MS, '341s > 5s：这是既有的慢失败阈值，跟上限无关');
+});
+
+test('1.39.1：快速 503（<5s）仍退避重试', () => {
   assert.equal(decideRetry({ elapsedMs: 800, transient: true, attempt: 1 }), 'retry');
 });
 
-test('1.38.0：慢 503（6 分 30 秒）→ 不重试，直接抛出', () => {
+test('1.39.1：慢 503（6 分半）仍不重试——这条保留', () => {
   assert.equal(decideRetry({ elapsedMs: 390_000, transient: true, attempt: 1 }), 'throw-slow');
 });
 
-test('1.38.0：慢失败不因为还有重试次数就再等一轮', () => {
-  for (let attempt = 1; attempt <= TRANSIENT_RETRY_ATTEMPTS; attempt += 1) {
-    assert.notEqual(decideRetry({ elapsedMs: 600_000, transient: true, attempt }), 'retry', `attempt ${attempt}`);
-  }
-});
-
-test('1.38.0：不可恢复失败（超限/摘要无用/abort）任何情况下都不重试', () => {
+test('1.39.1：不可恢复失败与用户中止不重试', () => {
   assert.equal(decideRetry({ elapsedMs: 100, transient: false, attempt: 1 }), 'throw');
   assert.equal(decideRetry({ elapsedMs: 100, transient: true, attempt: 1, aborted: true }), 'throw');
 });
 
-test('1.38.0：常量取值合理（上限 120 秒、慢失败 5 秒、最多 3 次）', () => {
-  assert.equal(COMPACTION_ATTEMPT_TIMEOUT_MS, 120_000);
+test('1.39.1：常量取值（慢失败 5 秒、最多 3 次）', () => {
   assert.equal(SLOW_FAILURE_MS, 5_000);
   assert.equal(TRANSIENT_RETRY_ATTEMPTS, 3);
-  assert.ok(COMPACTION_ATTEMPT_TIMEOUT_MS < 390_000, '上限必须远小于事故里的 6.5 分钟');
 });

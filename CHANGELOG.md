@@ -3,6 +3,42 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.41.1 — 2026-12-04
+
+### 修：溢出恢复（L3）从「静默失效」到真正触发 —— `session/event` 监听器不能在发布窗口内写会话
+
+**根因（真实 Loader 复现，不是推测）**：`session/event` 是「post-commit append feed」，
+监听器在 `Session.append` 的**发布窗口内同步执行**。旧实现直接在监听器里调用
+`compactIfNeeded('context-overflow')`，而它第一件事就是 `pruner.pruneSession()` /
+`session.append('compaction/start')` → 被 Session 的重入保护拒绝：
+
+```
+Error: session append cannot reenter while another append is being published
+```
+
+旧实现把这条错误 catch 成一条**不可见的 warn**，于是现场表现为「51 次 `llm/retry`
+重试、0 次 `compaction/start`」——L3 从来没跑通过，1.37.0 的单元测试（mock ctx）看不见它。
+
+**改动**：
+
+- `onSessionEvent` 的压缩体**整段推迟到宏任务**（`setTimeout(0)`，`unref`）：解析、
+  `ensureSummarizer`、`callEngine` 全在宏任务里（因为 pruner 也会 append）。
+  不用 microtask——它仍可能在同一个同步发布栈内执行；
+- 新增 `isSessionReentryError`：命中 `append cannot reenter` 时单独计数并打**可见 warn**
+  （`overflowLastError = "session append reentry: ..."`），这类「监听器写会话时机错」的
+  缺陷不再静默；
+- **顺手修正 1.41.0 的一个不可靠写法**：`ctx.inject(['compaction'], …)` 原来写在 `attach()` 里，
+  而 `attach()` 跑在 `ctx.effect(factory)` 内 —— 在 effect 内部再 `ctx.inject` 不是可靠用法。
+  现在新增导出 `installEagerSummarizer(ctx, driver, logger)`，在 **apply 层**调用
+  （与 `installContextChannel` 同一层）；driver 暴露 `patchEngine(engine)`，
+  `attach()` 只保留 `agent/created` 的补装。
+
+验证：`node --test "test/**/*.test.mjs"` → **448 tests / 448 pass / 0 fail**；
+新增/更新 `test/compact-summary-retry.test.mjs`：监听器同步栈内不压缩（必须等宏任务）、
+重入错误被识别并计数、`installEagerSummarizer` 等服务就绪后才装、`agent/created` 补装。
+真实 Loader A/B（devkit headless 沙箱 + `llm/stream` 探针注入 `CONTEXT_WINDOW_EXCEEDED`）：
+旧版 0 次 `compaction/start`，新版出现插件这一路的 `compaction/start`，不再有 reentry 失败。
+
 ## 1.41.0 — 2026-12-04
 
 ### 修「手动压缩失败后会话卡死」：摘要调用重试 + 不再推迟 + 引擎解析兜底

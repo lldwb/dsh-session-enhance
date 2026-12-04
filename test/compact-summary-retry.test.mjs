@@ -22,8 +22,9 @@ import {
   SUMMARY_TRANSIENT_RETRY_ATTEMPTS,
   createCompactionDriver,
   engineFor,
+  installEagerSummarizer,
 } from '../lib/compact/host.mjs';
-import { retryTransient } from '../lib/compact/overflow.mjs';
+import { isSessionReentryError, retryTransient } from '../lib/compact/overflow.mjs';
 import { TIER } from '../lib/compact/tiers.mjs';
 
 /** 构造 mock 插件上下文。 */
@@ -402,7 +403,81 @@ test('1.41.0：engineFor 依次尝试 preset / agent ctx / Host 平面，最后�
   assert.equal(engineFor(noneCtx, bareAgent), undefined);
 });
 
-test('1.41.0：attach 时立刻给 Host 平面引擎装分块摘要补丁，并在 agent/created 时补装', () => {
+test('1.41.1：onSessionEvent 不在 append 发布窗口内同步压缩（推迟到宏任务）', async () => {
+  const env = makeDriverEnvironment({ auto: true, totalTokens: 850_000 });
+  const agent = makeAgent();
+  env.agent = agent;
+  env.driver.onSessionEvent(agent.session, {
+    type: 'llm/retry',
+    data: { turn: 7, retry: 1, failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'over' } },
+  });
+  // 同步阶段只能做状态标记；写会话的压缩必须等到发布窗口之外。
+  assert.equal(env.engine.calls.compactIfNeeded.length, 0, '不得在监听器同步栈里压缩');
+  assert.equal(env.driver.statusFor(agent).providerOverflow, true);
+  await flushAsync();
+  assert.equal(env.engine.calls.compactIfNeeded.length, 1, '宏任务里应真正执行压缩');
+});
+
+test('1.41.1：Session 重入保护错误被单独识别并计数（不再只剩不可见 warn）', async () => {
+  const engine = makeEngine();
+  engine.compactIfNeeded = async () => {
+    throw new Error('session append cannot reenter while another append is being published');
+  };
+  const env = makeDriverEnvironment({ auto: true, totalTokens: 850_000, engine });
+  const agent = makeAgent();
+  env.agent = agent;
+  env.driver.onSessionEvent(agent.session, {
+    type: 'llm/retry',
+    data: { turn: 7, retry: 1, failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'over' } },
+  });
+  await flushAsync();
+  const diag = env.driver.diag();
+  assert.equal(diag.overflowAttempted, 1);
+  assert.equal(diag.overflowFailed, 1);
+  assert.match(diag.overflowLastError, /session append reentry/);
+  assert.equal(isSessionReentryError(new Error('session append cannot reenter while another append is being published')), true);
+  assert.equal(isSessionReentryError(new Error('maximum context length exceeded')), false);
+  assert.equal(isSessionReentryError(null), false);
+});
+
+test('1.41.1：installEagerSummarizer 在 compaction 就绪时给 Host 引擎装补丁（apply 层）', () => {
+  const hostEngine = makeEngine();
+  const scopedEngine = makeEngine();
+  const injectCallbacks = [];
+  const ctx = makeCtx({
+    compaction: hostEngine,
+    agentPresets: { serviceFor: (_agent, name) => (name === 'compaction' ? scopedEngine : undefined) },
+    toolResultPruner: { pruneSession: () => ({ pruned: [] }) },
+    tokenMeter: { measure: () => ({ totalTokens: 0 }) },
+  });
+  // 模拟 Cordis ctx.inject：记录回调，等测试显式触发（服务就绪）。
+  ctx.inject = (names, callback) => {
+    injectCallbacks.push({ names, callback });
+    return () => {};
+  };
+  const driver = createCompactionDriver({ ctx, readAutoCompact: () => true, logger: ctx.logger });
+  driver.attach();
+  installEagerSummarizer(ctx, driver, ctx.logger);
+  assert.equal(injectCallbacks.length, 1, 'apply 层应等待 compaction 服务');
+  assert.deepEqual(injectCallbacks[0].names, ['compaction']);
+  assert.equal(driver.diag().summarizerPatched, 0, '服务未就绪时不应提前装');
+
+  // 服务就绪：注入回调收到 scoped ctx（compaction 实例），effect 立即执行。
+  const scopedEffects = [];
+  const scopedCtx = {
+    compaction: hostEngine,
+    effect: (factory) => {
+      scopedEffects.push(factory);
+      const dispose = factory();
+      return () => (typeof dispose === 'function' ? dispose() : undefined);
+    },
+  };
+  injectCallbacks[0].callback(scopedCtx);
+  assert.equal(scopedEffects.length, 1);
+  assert.equal(driver.diag().summarizerPatched >= 1, true, 'Host 平面引擎应被装上补丁');
+});
+
+test('1.41.0：agent/created 时给该 agent 可见的引擎装上补丁', () => {
   const hostEngine = makeEngine();
   const scopedEngine = makeEngine();
   const ctx = makeCtx({
@@ -413,12 +488,9 @@ test('1.41.0：attach 时立刻给 Host 平面引擎装分块摘要补丁，并�
   });
   const driver = createCompactionDriver({ ctx, readAutoCompact: () => true, logger: ctx.logger });
   driver.attach();
-  const diag = driver.diag();
-  assert.equal(diag.summarizerPatched >= 1, true, 'Host 平面引擎应在 attach 时就被装上补丁');
-
   const created = ctx.collected.events.find((entry) => entry.name === 'agent/created');
   assert.ok(created, '应注册 agent/created 监听');
   const agent = makeAgent();
   created.handler({ agent });
-  assert.equal(driver.diag().summarizerPatched >= 2, true, 'agent/created 时应给 agent 可见的引擎补装');
+  assert.equal(driver.diag().summarizerPatched >= 1, true, 'agent/created 时应给 agent 可见的引擎补装');
 });

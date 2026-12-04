@@ -51,7 +51,7 @@ import { buildSearchTool } from './lib/tools/search.mjs';
 import { buildResumeSubagentsTool } from './lib/tools/subagents.mjs';
 import { BUILD } from './lib/build.mjs';
 import { createContextHandler, installContextChannel } from './lib/context/host.mjs';
-import { createCompactionDriver } from './lib/compact/host.mjs';
+import { createCompactionDriver, installEagerSummarizer } from './lib/compact/host.mjs';
 import { readOption } from './lib/compact/options.mjs';
 import { createSubagentHandler } from './lib/subagent/host.mjs';
 
@@ -131,6 +131,9 @@ export function apply(ctx, config) {
 
   // 分级自动压缩：L1 修剪 / L2 修剪+摘要 / L3 溢出恢复，全部由 autoCompact 控制。
   const driver = createCompactionDriver({ ctx, readAutoCompact, readTierRatios, logger: ctx.logger });
+  // 1.41.0：Host 平面的 compaction 引擎一就绪就装上分块摘要补丁（agent/created 覆盖
+  // agent 可见的那一份）。这样新进程里直接输入 /compact（不经过 pre-step）也有分块兜底。
+  installEagerSummarizer(ctx, driver, ctx.logger);
   ctx.effect(() => {
     const disposers = driver.attach();
     return () => {

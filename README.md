@@ -282,6 +282,8 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 **监听顺序**：`agent/request-error` 用 `prepend` 注册。`llm-retry` 的 `mode: "always"` 等监听器也会处理同一个失败；顺序不对时溢出恢复可能被挤到后面甚至不执行，因此本插件必须排在前面。
 
+**写入时机**：`session/event` 是「post-commit append feed」，监听器在 `Session.append` 的发布窗口内同步执行——此时**任何** `session.append(...)`（包括 `compaction/start` 与 pruner 的 `compaction/prune`）都会被重入保护拒绝。所以 L3 的整段压缩（解析、装补丁、修剪、摘要）都推迟到宏任务里执行；命中重入错误时会单独计数并打可见 warn，不会静默。
+
 ### 摘要调用自身失败：暂时性上游错误重试
 
 `llm-retry` 只挂在 agent loop 的 `agent/request-error` 上，而压缩摘要走的是引擎内独立的 `ctx.llm.stream()` —— 摘要调用的一次 429/503 不会经过那层重试。所以本插件给**单次摘要、分块段摘要、分块总摘要**三条调用统一加了一层有界重试：

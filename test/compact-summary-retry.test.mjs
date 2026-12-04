@@ -434,6 +434,7 @@ test('1.41.1：Session 重入保护错误被单独识别并计数（不再只剩
   const diag = env.driver.diag();
   assert.equal(diag.overflowAttempted, 1);
   assert.equal(diag.overflowFailed, 1);
+  assert.equal(diag.overflowReentry, 1, '重入错误应单独计数');
   assert.match(diag.overflowLastError, /session append reentry/);
   assert.equal(isSessionReentryError(new Error('session append cannot reenter while another append is being published')), true);
   assert.equal(isSessionReentryError(new Error('maximum context length exceeded')), false);

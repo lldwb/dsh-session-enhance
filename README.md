@@ -303,7 +303,7 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 ### 引擎解析兜底与溢出诊断
 
-`agentService` 依赖 `agentPresets.serviceFor` / `agent.ctx.get`；两条都拿不到时，溢出恢复与自动压缩会**静默失效**。现在按 preset → agent ctx → Host 平面依次解析，全部失败时按 agent 告警一次；溢出恢复的计数（`overflowSeen` / `overflowAttempted` / `overflowFailed` / `overflowLastError`）进入 `diag`，并改用带退避重试的调用。`agent/created` 时立刻给该 agent 可见的引擎装上分块摘要补丁，所以新进程里**直接输入 `/compact`**（不经过 pre-step）也有分块兜底。
+`agentService` 依赖 `agentPresets.serviceFor` / `agent.ctx.get`；两条都拿不到时，溢出恢复与自动压缩会**静默失效**。现在按 preset → agent ctx → Host 平面依次解析，全部失败时按 agent 告警一次；溢出恢复的计数（`overflowSeen` / `overflowAttempted` / `overflowFailed` / `overflowReentry` / `overflowLastError`）进入 `diag`（`overflowReentry > 0` 表示插件又在 append 发布窗口里写会话，属于插件缺陷；为 0 而 `overflowFailed > 0` 才是上游/摘要真失败），并改用带退避重试的调用。`agent/created` 时立刻给该 agent 可见的引擎装上分块摘要补丁，所以新进程里**直接输入 `/compact`**（不经过 pre-step）也有分块兜底。
 
 
 ### 开关与阈值

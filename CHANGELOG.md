@@ -3,6 +3,25 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.41.2 — 2026-12-04
+
+### 诊断：溢出恢复的重入错误单独计数
+
+1.41.1 把 `append cannot reenter` 归到 `overflowFailed` 里，和「上游 503 / 摘要失败」混在一起。
+真实 Loader A/B 验证后补一个独立计数：`diag.overflowReentry`。
+
+这样下次用户报「压缩没反应」时可以直接区分两种完全不同的故障：
+
+| 现象 | 含义 | 下一步 |
+|---|---|---|
+| `overflowReentry > 0` | 插件又在 append 发布窗口里写会话（编程缺陷） | 查监听器是否被改回 inline 调用 |
+| `overflowReentry = 0` 且 `overflowFailed > 0` | 压缩真的执行了，但上游/摘要失败 | 看 `overflowLastError` 与 `compaction/end.error` |
+
+验证：`node --test "test/**/*.test.mjs"` → **448 tests / 448 pass / 0 fail**。
+真实 Loader A/B 结论（devkit headless 沙箱 + `llm/stream` 探针注入 `CONTEXT_WINDOW_EXCEEDED`）：
+旧版 `llm/retry` 之后插件这一路 **0 次** `compaction/start`（死在重入保护）；1.41.1 之后
+**1 次** `compaction/start`，且无任何重入错误。
+
 ## 1.41.1 — 2026-12-04
 
 ### 修：溢出恢复（L3）从「静默失效」到真正触发 —— `session/event` 监听器不能在发布窗口内写会话

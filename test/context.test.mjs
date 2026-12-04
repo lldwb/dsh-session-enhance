@@ -114,7 +114,10 @@ test('get：返回压力与窗口，并说明压缩是否可用', async () => {
       breakerOpen: false,
       lastDecision: null,
       lastPruned: 0,
-      headroomTokens: null
+      headroomTokens: null,
+      // 1.41.0：压缩时机门闩（回答「为什么还推迟 / 为什么现在压」）。
+      providerOverflow: false,
+      deferredPending: false
     }
   });
 });

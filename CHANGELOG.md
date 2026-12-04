@@ -3,6 +3,66 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.41.0 — 2026-12-04
+
+### 修「手动压缩失败后会话卡死」：摘要调用重试 + 不再推迟 + 引擎解析兜底
+
+**现场**（session-3ddd97d9，用户报「手动压缩失败」，界面文案是
+`Compaction could not produce a useful summary. The attempt is recorded in the session log.`）：
+
+| 时间 | 事件 | 数据 |
+|---|---|---|
+| 18:33:00 | 用户**打字**执行 `/compact`（`command/run` 的 `source.kind = "user"`） | 不是面板按钮，插件的手动路径没参与 |
+| 18:33:00 → 18:35:01 | `compaction/start` → `compaction/end` | **121 秒**后失败 |
+| 18:35:01 | `compaction/end.error` | `503 {"error":{"message":"Service temporarily unavailable","type":"api_error"}}` |
+| 18:35:01 | `command/done` | 官方把 `ManualCompactionError('summary')` 统一成那句泛化文案 |
+| 18:35 → 19:13 | 之后三个回合（167 / 168 / 170） | 每个请求都 `400 ... maximum context length`（code `CONTEXT_WINDOW_EXCEEDED`），`llm/retry` 重试到 **51 次** |
+| 同时 | 会话日志 | **零个** `compaction/start` —— 一次压缩尝试都没有，会话彻底卡死 |
+
+**根因（三个，互相独立）**：
+
+1. **摘要调用没有任何重试**。`llm-retry` 只挂在 agent loop 的 `agent/request-error`
+   （见随附包 `dsh-llm-retry/src/index.ts`），而压缩摘要走的是引擎内独立的
+   `ctx.llm.stream()`（`summarizeWithLlm`）；`compactNow` 里也没有 `compactionRetries`
+   （那个只用于自动 pressure 路径）。于是一次 503 = 整次压缩判死。
+2. **推迟闸门假设回合会正常收尾**。1.40.0 把深度压缩从 `agent/pre-step` 推迟到
+   `agent/turn-stopping`；但回合被用户中止时 `onTurnStopping` 直接 `return`，
+   下一个 pre-step 又继续推迟 → 永远不压。现场这三个回合都是被用户中止的。
+3. **溢出恢复静默失效**。`onSessionEvent` 拿不到引擎时直接 `return`，没有日志也没有计数
+   （51 次 `llm/retry` 没有一次压缩尝试、事后无法定位）；同时 `ensureSummarizer` 只在
+   pre-step / 溢出 / 面板按钮路径安装，**打字 `/compact` 可能用不到分块兜底**。
+
+**改动（四条）**：
+
+1. **摘要调用重试**（`lib/compact/overflow.mjs` 新增 `retryTransient`）：
+   - 单次摘要、分块段摘要、分块总摘要三条调用都包一层；
+   - 只重试**明确暂时性**信号（429/5xx/连接错误）；超窗 / abort / 摘要无内容立即抛；
+   - 快速失败最多 3 次（0.8s / 1.6s 退避），慢失败最多 2 次（不把 2 分钟放大成 6 分钟）；
+   - 退避等待可被取消信号打断。
+2. **推迟闸门**（`lib/compact/host.mjs`）：`providerOverflow`（收到 `CONTEXT_WINDOW_EXCEEDED`
+   后置位）与 `deferredPending`（上次推迟未兑现）任一为真时，pre-step 不再推迟；
+   压缩成功后清 `providerOverflow`，压力跌破压缩阈值时清 `deferredPending`。
+3. **引擎解析兜底**（`engineFor`）：preset → agent ctx → Host 平面依次尝试；仍拿不到时
+   按 agent 告警一次（原来完全静默）。溢出恢复改用带退避重试的 `callEngine`，并把
+   `overflowSeen / overflowAttempted / overflowFailed / overflowLastError` 暴露进 `diag`。
+4. **提前安装分块摘要兜底**：`attach()` 时即给 Host 平面引擎装上补丁，并注册 `agent/created`
+   给每个 agent 可见的引擎补装 —— 新进程里直接打字 `/compact`（不经过 pre-step）也有兜底。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"` → **445 tests / 445 pass / 0 fail**；
+- 新增 `test/compact-summary-retry.test.mjs`（13 条）：暂时性重试成功/耗尽/不重试非暂时性、
+  慢失败只再给一次、已 abort 不调用、摘要补丁端到端 503→重试成功、85% 压力先推迟、
+  上次推迟未兑现时第二次 pre-step 直接压、收到 `CONTEXT_WINDOW_EXCEEDED` 后不再推迟、
+  压缩成功清标记、引擎缺失时诊断可见、`engineFor` 三条解析路径、attach 与 agent/created 安装补丁。
+
+### 边界（如实说明）
+
+- 本版**不改变压缩阈值**，也不改变摘要输入的大小；
+- 慢失败（≥5 秒）仍只再给一次机会：如果上游持续 503，压缩仍会失败（但会留下可读原因）；
+- `retryTransient` 只覆盖摘要调用；自动路径原有的 `callEngine` 重试规则未动。
+
+
 ## 1.40.0 — 2026-12-04
 
 ### 修「卡住」：压缩时机 / 次数 / 可见进度（A+B+C）

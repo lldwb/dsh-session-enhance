@@ -282,6 +282,28 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 **监听顺序**：`agent/request-error` 用 `prepend` 注册。`llm-retry` 的 `mode: "always"` 等监听器也会处理同一个失败；顺序不对时溢出恢复可能被挤到后面甚至不执行，因此本插件必须排在前面。
 
+### 摘要调用自身失败：暂时性上游错误重试
+
+`llm-retry` 只挂在 agent loop 的 `agent/request-error` 上，而压缩摘要走的是引擎内独立的 `ctx.llm.stream()` —— 摘要调用的一次 429/503 不会经过那层重试。所以本插件给**单次摘要、分块段摘要、分块总摘要**三条调用统一加了一层有界重试：
+
+- 只重试**明确暂时性**的信号（429/5xx/连接错误）；上下文超窗、abort、摘要无内容等立即抛出（超窗要靠分块/剪枝，重试只会再失败一次）；
+- 快速失败（单次 < 5 秒）最多 3 次尝试（0.8s / 1.6s 退避）；慢失败最多 2 次——上游半死时不会把 2 分钟放大成 6 分钟；
+- 等待可被取消信号打断；用户中止 / 回合取消仍然立即生效。
+
+### 推迟闸门：提供方已确认超限时不再推迟
+
+自动压缩会「推迟到回合收尾」（`agent/turn-stopping`），前提是回合会正常收尾；回合被中止或一直重试时 turn-stopping 不会压，压力就降不下来。所以两种情况下 pre-step 不再推迟：
+
+- **提供方已确认超限**：收到 `CONTEXT_WINDOW_EXCEEDED`（`llm/retry` 或 `agent/request-error`）后记录 `providerOverflow`，下一次 pre-step 直接压；
+- **上次推迟没兑现**：上一轮推迟后没有走到 turn-stopping，`deferredPending` 会在下一次 pre-step 强制兑现。
+
+这两条只改变「什么时候压」，不改阈值；`lastDecision` / `statusFor` 里能直接看到 `providerOverflow` 与 `deferredPending`。
+
+### 引擎解析兜底与溢出诊断
+
+`agentService` 依赖 `agentPresets.serviceFor` / `agent.ctx.get`；两条都拿不到时，溢出恢复与自动压缩会**静默失效**。现在按 preset → agent ctx → Host 平面依次解析，全部失败时按 agent 告警一次；溢出恢复的计数（`overflowSeen` / `overflowAttempted` / `overflowFailed` / `overflowLastError`）进入 `diag`，并改用带退避重试的调用。`agent/created` 时立刻给该 agent 可见的引擎装上分块摘要补丁，所以新进程里**直接输入 `/compact`**（不经过 pre-step）也有分块兜底。
+
+
 ### 开关与阈值
 
 - `autoCompact`：分级自动压缩总开关，**默认关闭**。在「设置 → 插件 → 已安装 → 会话增强 → 自动压缩」里切换，volatile（保存后热更新，不需要重启）。**关闭 = 交还官方自动压缩**（官方 80% 兜底照常工作），不是「什么都不压」。

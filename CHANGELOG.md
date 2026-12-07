@@ -3,6 +3,36 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.41.6 — 2026-12-07
+
+### 修：测试会污染真实压缩日志（阻断级审查项）+ 三处语义修正
+
+独立审查（针对 1.41.5 / `c7a419f`）发现并修复：
+
+1. **阻断级：测试把假的 `attach` 写进了用户真实 `~/.dsh` 压缩日志**。
+   `test/entries.test.mjs` 的三处 `apply(mockCtx)` 会走到 `defaultCompactJournalPath()`，
+   而 `node --test` 没有 `DSH_HOME` 时回落到 `homedir()/.dsh` → 真实 journal 里混入 3 条
+   `{"kind":"attach","autoCompact":false}` 伪记录（实测 15:47:07.787–.789）。
+   这会让下次排障误判「日志里这些 attach 是真实进程写的」。
+   **修法**：`defaultCompactJournalPath()` 在 `process.env.NODE_TEST_CONTEXT !== undefined`
+   （Node test runner 一定会设）时返回 `null`；测试改为显式验证这个守卫，并断言
+   「清掉该变量后才按 DSH_HOME 定位」。真实 journal 里那 3 条伪记录已清理（有 `.bak-*` 备份）。
+2. **`diag.journalPath` 语义**：写盘失败后 path 仍有值、但日志已不记，容易误读。
+   新增 `journalEnabled`（写失败后置 false），并把 `noteManual` 的保留字段（`t`/`kind`）
+   从 `...extra` 里剔除，避免被调用方覆盖。
+3. **`timeoutMs()` 类型校验**：原来用 `Number(value)` 判有限，`null/''/false` 都会变成 0 被钳成
+   下限 60s；现在只接受 `typeof value === 'number'` 且有限，其余一律回落默认 1800s。
+4. **手动压缩计时起点前移到修剪之前**：`elapsedMs` 现在覆盖「修剪 + 压缩」全程，
+   并新增 `pruneMs` 单独记录修剪耗时（原来计时从修剪之后开始，低估用户实际等待）。
+   超时被 abort 时 `manual-failed` 带 `reason:'timeout'`，便于统计侧与 `manual-timeout` 去重。
+5. **`diag.overflowEmpty`**：引擎返回 null（压缩空转、未写任何事件）单独计数，
+   不再只能翻 journal。
+
+**验证**：`node --test "test/**/*.test.mjs"` → **460 tests / 460 pass / 0 fail**；
+新增 3 条测试（handler→driver 的 `noteManual` 四条路径接线、真实 driver 暴露 `noteManual`
+且不再有 `noteManualTimeout`、`readTimeoutMs` 返回 `null/''/false/NaN/'x'` 时回落默认值），
+并实测跑完整套测试后真实 journal 行数不变（35 → 35，mtime 未变）。
+
 ## 1.41.5 — 2026-12-07
 
 ### 修：按独立审查修正 1.41.4 的文案与死代码

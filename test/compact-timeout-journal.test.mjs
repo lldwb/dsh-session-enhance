@@ -244,17 +244,96 @@ test('1.41.4：日志超过上限会轮转，不会无限增长', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('1.41.4：默认日志路径落在 DSH_HOME 下（沙箱/测试不污染真实目录）', () => {
-  const previous = process.env.DSH_HOME;
-  try {
-    process.env.DSH_HOME = path.join(os.tmpdir(), 'dsh-home-probe');
-    const resolved = defaultCompactJournalPath();
+test('1.41.6：handler → driver 的 noteManual 接线（start/done/failed/no-range 四条路径）', async () => {
+  const recorded = [];
+  const agent = { session: { id: 's1' }, ctx: { get: () => undefined } };
+  const driver = {
+    describe: () => ({}),
+    statusFor: () => ({}),
+    pruneIfNeeded: () => ({ available: true, pruned: 0, charsRemoved: 0, skipped: true }),
+    resetAutoFailures: () => {},
+    noteManual: (payload) => recorded.push(payload),
+    noteManualTimeout: () => {
+      throw new Error('1.41.4 的 noteManualTimeout 应已删除；handler 不应再调用它');
+    },
+  };
+  const makeHandler = (execute) => createContextHandler({
+    ctx: makeCtx({
+      agents: { get: (id) => (id === 's1' ? agent : undefined) },
+      tokenMeter: { contextPressure: () => ({ pressureTokens: 1, contextWindow: 1_000_000 }) },
+      commands: { execute },
+      compaction: { compactNow: async () => ({ shadowedSeqs: [1], shadowedTokenCount: 1 }) },
+    }),
+    driver,
+    readTimeoutMs: () => 1_800_000,
+  });
+
+  // 成功
+  await makeHandler(async () => ({ result: { kind: 'success', text: 'Compacted 3 history items (~120 tokens).' } }))('compact', { sessionId: 's1' });
+  assert.deepEqual(recorded.map((entry) => entry.outcome), ['start', 'done']);
+  assert.equal(recorded[1].via, 'command');
+  assert.equal(recorded[1].items, 3);
+
+  // 无范围（命令返回固定文案）
+  recorded.length = 0;
+  await makeHandler(async () => ({ result: { kind: 'success', text: 'No compactable history yet.' } }))('compact', { sessionId: 's1' });
+  assert.deepEqual(recorded.map((entry) => entry.outcome), ['start', 'no-range']);
+
+  // 命令报错
+  recorded.length = 0;
+  await makeHandler(async () => ({ result: { kind: 'error', text: 'Compaction could not produce a useful summary.' } }))('compact', { sessionId: 's1' });
+  assert.deepEqual(recorded.map((entry) => entry.outcome), ['start', 'failed']);
+  assert.equal(recorded[1].code, 'SUMMARY_FAILED');
+
+  // 每条记录都带 timeoutMs 与 pruneMs（便于判断等待是否被上限截断）
+  assert.equal(recorded.every((entry) => entry.timeoutMs === 1_800_000), true);
+  assert.equal(recorded.every((entry) => typeof entry.pruneMs === 'number'), true);
+});
+
+test('1.41.6：真实 driver 暴露 noteManual（防 1.41.4 那种方法名写错静默失效）', () => {
+  const ctx = makeCtx();
+  const driver = createCompactionDriver({
+    ctx,
+    readAutoCompact: () => false,
+    readTierRatios: () => ({}),
+    logger: ctx.logger,
+    journalPath: null,
+  });
+  assert.equal(typeof driver.noteManual, 'function');
+  assert.equal(driver.noteManualTimeout, undefined, 'noteManualTimeout 已删除');
+});
+
+test('1.41.6：readTimeoutMs 返回 null / 空串 / false 时回落默认值（不被钳成 60s）', async () => {
+  for (const value of [null, '', false, undefined, Number.NaN, 'x']) {
+    const handler = createContextHandler({ ctx: makeCtx(), readTimeoutMs: () => value });
     assert.equal(
-      resolved,
+      (await handler('diag', {})).value.timeoutMs,
+      MANUAL_COMPACT_TIMEOUT_MS,
+      `readTimeoutMs=${String(value)} 应回落默认值`,
+    );
+  }
+});
+
+test('1.41.6：测试进程默认禁用 journal；显式清掉 NODE_TEST_CONTEXT 后才按 DSH_HOME 定位', () => {
+  // 1.41.6：测试期禁用，避免 `apply(mockCtx)` 把假的 attach 写进用户真实 ~/.dsh（审查 B1）。
+  assert.equal(defaultCompactJournalPath(), null, 'node --test 下应返回 null');
+
+  const previousHome = process.env.DSH_HOME;
+  const previousTest = process.env.NODE_TEST_CONTEXT;
+  try {
+    delete process.env.NODE_TEST_CONTEXT;
+    process.env.DSH_HOME = path.join(os.tmpdir(), 'dsh-home-probe');
+    assert.equal(
+      defaultCompactJournalPath(),
       path.join(process.env.DSH_HOME, 'dsh-session-enhance', 'compact-journal.jsonl'),
     );
+    // DSH_HOME 缺失时回落 ~/.dsh（仍受测试守卫保护）。
+    delete process.env.DSH_HOME;
+    assert.match(defaultCompactJournalPath(), /compact-journal\.jsonl$/);
   } finally {
-    if (previous === undefined) delete process.env.DSH_HOME;
-    else process.env.DSH_HOME = previous;
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
+    if (previousTest === undefined) delete process.env.NODE_TEST_CONTEXT;
+    else process.env.NODE_TEST_CONTEXT = previousTest;
   }
 });

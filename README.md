@@ -288,7 +288,7 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 **分块工作量上限**：分块摘要只处理「最新一个窗口」的原文（`min(段上限 × 段数, 有效窗口)`），更旧的内容整段丢弃，并把 `[N older line(s) omitted ...]` 这行**喂给摘要模型**（作为 transcript 首行），提示它这段历史已被省略；最终 checkpoint 是模型生成的摘要，**不保证逐字回显该标记**。
 
-**压缩日志**：`<DSH_HOME>/dsh-session-enhance/compact-journal.jsonl`（512KB 轮转，写盘失败自动禁用）记录 `attach` / `l2-start` / `l2-done` / `l2-failed` / `overflow-seen|attempt|done|failed` / `manual-timeout`。它用来回答「这次压缩到底走到了哪一步、为什么失败」，路径可在 RPC `diag.journalPath` 里读到。
+**压缩日志**：`<DSH_HOME>/dsh-session-enhance/compact-journal.jsonl`（512KB 轮转，写盘失败自动禁用）记录 `attach` / `l2-start` / `l2-done` / `l2-failed` / `overflow-seen|attempt|done|failed` / `manual-start|done|failed|no-range|timeout`。它用来回答「这次压缩到底走到了哪一步、为什么失败」，路径与可用性可在 RPC `diag.journalPath` / `diag.journalEnabled` 里读到。测试进程（`node --test`）下日志默认禁用，避免把伪记录写进真实目录；手动压缩记录里带 `elapsedMs`（含修剪）与 `pruneMs`（单独修剪耗时）。
 
 ### 摘要调用自身失败：暂时性上游错误重试
 

@@ -236,6 +236,8 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 手动压缩也是分级的：**只有压力达到 L1 阈值**才先做批量修剪（不调模型），紧接着执行官方 `/compact`（L2 摘要）；低于阈值时跳过修剪（结果里 `pruneSkipped: true` + `pruneReason`），避免把「没有可压缩历史」的会话白白剪掉工具结果中间段。
 
+**等待上限**：面板「压缩」默认最多等 **30 分钟**（配置 `manualCompactTimeoutMs`，60s–2h 可调）。超时上限不是"压缩一定能在 30 分钟内完成"的承诺，而是给大会话留足时间：3 倍于窗口的会话（正文 3M+ tokens）需要十几分钟的分块摘要。超时会中断本次压缩并在压缩日志里记一条 `manual-timeout`。打字 `/compact` 走官方命令链路，不受这个面板超时限制。
+
 **为什么用 DOM 注入**：这个官方面板由 `dsh-client-ui-conversation` 内置渲染，portal 到 `document.body`，**没有对外 slot**。本插件按结构特征识别它，用 `MutationObserver` + 800ms 兜底轮询在面板打开时把动作行挂到末尾；面板关闭 / 重渲染自动补回，插件卸载时清理观察器、样式与节点。官方若以后换 DOM 结构，最坏结果是这一行不出现——不会影响官方 meter 本身。
 
 判据必须严格，因为 composer 里不止一个 `role="dialog"` 面板（「本轮用量」「Token 用量」也是 dialog + `<dl>` + 文本里有百分比）。现在的判据同时要求：**不是**用量面板（`dl` 上带 `data-turn-usage-details` / `data-session-stats-details` 就排除，这两个 `data` 属性是官方源码里写死的）；`<dl>` 的**直接子元素恰好 3 个 `div` 行**、每行有 `dt` 且 `dt` 内有色块 `span`；头部有「~已用 / 窗口」这组数字（如 `~477K / 1M`，与语言无关）。任一条不满足就不注入——宁可这一行不出现（输入框里还有 `/compact` 入口），也绝不出现在错误的窗口里。
@@ -283,6 +285,10 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 **监听顺序**：`agent/request-error` 用 `prepend` 注册。`llm-retry` 的 `mode: "always"` 等监听器也会处理同一个失败；顺序不对时溢出恢复可能被挤到后面甚至不执行，因此本插件必须排在前面。
 
 **写入时机**：`session/event` 是「post-commit append feed」，监听器在 `Session.append` 的发布窗口内同步执行——此时**任何** `session.append(...)`（包括 `compaction/start` 与 pruner 的 `compaction/prune`）都会被重入保护拒绝。所以 L3 的整段压缩（解析、装补丁、修剪、摘要）都推迟到宏任务里执行；命中重入错误时会单独计数并打可见 warn，不会静默。
+
+**分块工作量上限**：分块摘要只处理「最新一个窗口」的原文（`min(段上限 × 段数, 有效窗口)`），更旧的内容整段丢弃并在 checkpoint 里标注 `[N older line(s) omitted ...]`。压缩后的上下文只有「摘要 + 最近尾部」，读完 3 倍窗口的原文既没有必要，也会让手动压缩长到必然超时。
+
+**压缩日志**：`<DSH_HOME>/dsh-session-enhance/compact-journal.jsonl`（512KB 轮转，写盘失败自动禁用）记录 `attach` / `l2-start` / `l2-done` / `l2-failed` / `overflow-seen|attempt|done|failed` / `manual-timeout`。它用来回答「这次压缩到底走到了哪一步、为什么失败」，路径可在 RPC `diag.journalPath` 里读到。
 
 ### 摘要调用自身失败：暂时性上游错误重试
 

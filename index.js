@@ -50,8 +50,8 @@ import { buildReadTool } from './lib/tools/read.mjs';
 import { buildSearchTool } from './lib/tools/search.mjs';
 import { buildResumeSubagentsTool } from './lib/tools/subagents.mjs';
 import { BUILD } from './lib/build.mjs';
-import { createContextHandler, installContextChannel } from './lib/context/host.mjs';
-import { createCompactionDriver, installEagerSummarizer } from './lib/compact/host.mjs';
+import { createContextHandler, installContextChannel, MANUAL_COMPACT_TIMEOUT_MS } from './lib/context/host.mjs';
+import { createCompactionDriver, defaultCompactJournalPath, installEagerSummarizer } from './lib/compact/host.mjs';
 import { readOption } from './lib/compact/options.mjs';
 import { createSubagentHandler } from './lib/subagent/host.mjs';
 
@@ -89,6 +89,15 @@ export const Config = z.object({
   autoCompact: z.boolean().default(false).volatile(),
   pruneRatio: z.number().default(0.6).volatile(),
   compactRatio: z.number().default(0.8).volatile(),
+  // 1.41.4：手动压缩（面板「压缩」按钮）的墙钟上限。
+  //
+  // 现场（session-a112bb06，2026-12-07）：会话约 3.3M tokens（3 倍于 1M 窗口），
+  // 面板压缩每次都在 300 秒被这个上限掐断（`compaction/end.error = "This operation was aborted"`，
+  // 界面显示 `manual compaction timed out`），而分块摘要本身要跑十几分钟 ——
+  // 于是用户连点 5 次、5 次都在同一秒数失败，会话一直卡在 400 超窗。
+  //
+  // 默认 30 分钟：足够 8-12 段分块摘要 + 退避重试跑完；仍可配置（60s–2h）。
+  manualCompactTimeoutMs: z.number().default(1_800_000).volatile(),
 });
 
 export { BUILD };
@@ -130,7 +139,14 @@ export function apply(ctx, config) {
   );
 
   // 分级自动压缩：L1 修剪 / L2 修剪+摘要 / L3 溢出恢复，全部由 autoCompact 控制。
-  const driver = createCompactionDriver({ ctx, readAutoCompact, readTierRatios, logger: ctx.logger });
+  const driver = createCompactionDriver({
+    ctx,
+    readAutoCompact,
+    readTierRatios,
+    logger: ctx.logger,
+    // 1.41.4：压缩诊断日志（低频率、带轮转；写盘失败自动禁用，不影响主流程）。
+    journalPath: defaultCompactJournalPath(),
+  });
   // 1.41.0：Host 平面的 compaction 引擎一就绪就装上分块摘要补丁（agent/created 覆盖
   // agent 可见的那一份）。这样新进程里直接输入 /compact（不经过 pre-step）也有分块兜底。
   installEagerSummarizer(ctx, driver, ctx.logger);
@@ -150,7 +166,13 @@ export function apply(ctx, config) {
   // 上下文用量 + 手动（分级）压缩：官方 ContextMeter 面板里的动作通过这条通道调压缩。
   // 通道挂在本行（第一行）而不是 share 行 —— 该子组件可能被单独停用，
   // 而「看上下文 / 压缩」与它无关。依赖均为软依赖。
-  installContextChannel(ctx, createContextHandler({ ctx, logger: ctx.logger, driver }));
+  installContextChannel(ctx, createContextHandler({
+    ctx,
+    logger: ctx.logger,
+    driver,
+    // 1.41.4：手动压缩墙钟上限可配置（volatile：设置页/profile patch 改了立即生效）。
+    readTimeoutMs: () => readOption(config, 'manualCompactTimeoutMs', MANUAL_COMPACT_TIMEOUT_MS),
+  }));
 
   // 设置页由浏览器半自绘（「设置 → 插件 → 会话增强」），关掉自动生成页避免双页。
   if (typeof ctx.inject === 'function') {

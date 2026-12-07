@@ -3,6 +3,61 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.41.4 — 2026-12-07
+
+### 修「手动压缩永远做不完」：300 秒上限 + 工作量无界 + 失败无痕迹
+
+**现场**（session-a112bb06，2026-12-07，3042 事件 / 正文约 **3.3M tokens**，1M 窗口的 3 倍）：
+
+| 时间 | 事件 | 结果 |
+|---|---|---|
+| 06:32:48 | 面板「压缩」 | **正好 300.0 秒**后 `compaction/end.error = "This operation was aborted"`，命令文案 `manual compaction timed out` |
+| 06:38:38 | 再点 | 又是 **300.0 秒**（这次末尾还撞上 503） |
+| 06:47:57 | 再点 | 又是 **300.0 秒** |
+| 06:55:18 | 再点 | 06:00:18 结束 —— 还是 **300.0 秒** |
+| 期间 | 17 次 `CONTEXT_WINDOW_EXCEEDED` 重试 | **零个** `turn != null` 的 `compaction/start`（L3 没有任何动作） |
+
+**根因（三个）**：
+
+1. **手动压缩墙钟上限 300 秒太短**：3.3M tokens 的分块摘要需要十几分钟（~9-15 次模型调用），
+   而每次都在同一秒被 abort，重来一遍仍撞同一堵墙 → 永远做不完，会话永远卡在 400 超窗。
+2. **分块工作量按 `maxSegments × segmentTokens` 封顶**（1M 窗口下 ≈ 3.85M tokens），
+   3.3M 的会话会切十几段；压缩只需要「摘要 + 最近尾部」，没必要读完 3 倍窗口的原文。
+3. **失败无痕迹**：宿主日志不落盘、插件只写内存诊断，5 次失败 + 17 次重试事后无法判断卡在哪一步。
+
+**改动**：
+
+1. **超时默认 300s → 1800s（30 分钟）且可配置**：新增 `manualCompactTimeoutMs`（volatile，
+   钳制 60s–2h），面板路径读取它；abort 文案带上实际秒数（`manual compaction timed out after 1800s`），
+   超时同时写压缩日志（`noteManualTimeout`）。
+2. **分块工作量收敛到一个窗口**：`workTokens = min(segmentTokens × maxSegments, budget.available)`，
+   只摘要「最新一个窗口」，更旧的整段丢弃并保留 `[N older line(s) omitted ...]` 标记；
+   `available` 缺失/非法时退回旧上限，行为不变。
+3. **新增压缩诊断日志** `<DSH_HOME>/dsh-session-enhance/compact-journal.jsonl`（512KB 轮转，
+   写盘失败自动禁用、绝不影响压缩）：记录 `attach`、`l2-start/l2-done/l2-failed/l2-no-engine`、
+   `overflow-seen/attempt/done/failed`（含 reason: no-engine / reentry / compaction-error）、
+   `manual-start/done/failed/no-range/timeout`。`diag` 里暴露 `journalPath`。
+   - `overflow-done` 带 `result: null | { shadowedNodes }`，区分「引擎空转（返回 null）」与「真的压了」；
+   - `engineFor` 解析失败时，journal 里带**三条路径各自的结果**（`describeEngineCandidates`：
+     `agentPresets.serviceFor` / `agent.ctx.get` / `host ctx.get`），用来定位「指挥者 preset 隔离组
+     下引擎解析不到」这类问题——本轮真实 Loader 复现显示现场最可能就是这条路径（未最终确证）。
+   - 面板手动压缩的 start / end / 耗时 / 超时全部入 journal：以前这条路径在宿主日志里完全不可见。
+
+**验证**：`node --test "test/**/*.test.mjs"` → **457 tests / 457 pass / 0 fail**；
+新增 `test/compact-timeout-journal.test.mjs`（9 条）：默认 30 分钟、timeoutMs 读配置并钳制、
+工作量按 available 封顶且保留省略标记、available 缺失时退回旧上限、journal 生命周期/禁用/轮转、
+默认路径落在 DSH_HOME 下、`describeEngineCandidates` 三路诊断。
+真实 Loader 回归（devkit headless 沙箱 + `llm/stream` 探针强制超限）：journal 依次出现
+`attach → overflow-seen → overflow-attempt → overflow-failed(compaction-error)`，
+会话日志出现 `llm/retry(turn=1) → compaction/start(turn=1)`，证明 L3 真的进了宏任务并解析到引擎；
+手动超时 A/B（配置 60s）实测 **60.003s** 触发 abort 并写入 `manual-timeout`，300s 硬编码上限已不存在。
+
+### 边界（如实说明）
+
+- 30 分钟是**墙钟上限**，不是保证：上游 503 长时间不可用时仍可能失败（已有重试，失败原因现在会写进 journal）；
+- 工作量封顶会**丢弃最旧的部分历史**（checkpoint 里明确标注），这是既有设计（1.31.0 起）；
+- 自动压缩（L1/L2）触发条件不变。
+
 ## 1.41.3 — 2026-12-04
 
 ### 修：卸载/热载时取消尚未执行的溢出压缩定时器

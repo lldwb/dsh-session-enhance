@@ -286,7 +286,7 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 **写入时机**：`session/event` 是「post-commit append feed」，监听器在 `Session.append` 的发布窗口内同步执行——此时**任何** `session.append(...)`（包括 `compaction/start` 与 pruner 的 `compaction/prune`）都会被重入保护拒绝。所以 L3 的整段压缩（解析、装补丁、修剪、摘要）都推迟到宏任务里执行；命中重入错误时会单独计数并打可见 warn，不会静默。
 
-**分块工作量上限**：分块摘要只处理「最新一个窗口」的原文（`min(段上限 × 段数, 有效窗口)`），更旧的内容整段丢弃并在 checkpoint 里标注 `[N older line(s) omitted ...]`。压缩后的上下文只有「摘要 + 最近尾部」，读完 3 倍窗口的原文既没有必要，也会让手动压缩长到必然超时。
+**分块工作量上限**：分块摘要只处理「最新一个窗口」的原文（`min(段上限 × 段数, 有效窗口)`），更旧的内容整段丢弃，并把 `[N older line(s) omitted ...]` 这行**喂给摘要模型**（作为 transcript 首行），提示它这段历史已被省略；最终 checkpoint 是模型生成的摘要，**不保证逐字回显该标记**。
 
 **压缩日志**：`<DSH_HOME>/dsh-session-enhance/compact-journal.jsonl`（512KB 轮转，写盘失败自动禁用）记录 `attach` / `l2-start` / `l2-done` / `l2-failed` / `overflow-seen|attempt|done|failed` / `manual-timeout`。它用来回答「这次压缩到底走到了哪一步、为什么失败」，路径可在 RPC `diag.journalPath` 里读到。
 

@@ -131,32 +131,34 @@ test('1.41.4：3 倍窗口的输入按 available 封顶（段数不再随 maxSeg
   );
 });
 
-test('1.41.4：available 缺失/非法时退回旧上限（不误伤正常输入）', async () => {
-  const prompts = [];
-  const budget = {
-    // 故意不提供 available
-    segmentTokens: 1_000,
-    mapMaxTokens: 8_192,
-    maxSegments: 4,
-    maxMapCalls: 16,
-    maxSplitDepth: 2,
-    singleShotMaxTokens: 250_000,
-  };
-  await chunkedSummarize({
-    input: { messages: messages(2, 100) },
-    budget,
-    deps: {
-      log: () => {},
-      isOverflow: () => false,
-      mapSegment: async (prompt) => {
-        prompts.push(prompt);
-        return { text: '段摘要' };
+test('1.41.4：available 缺失/非法/≤0 时退回旧上限（不误伤正常输入）', async () => {
+  for (const available of [undefined, 0, -5, Number.NaN, 'nope']) {
+    const prompts = [];
+    const budget = {
+      ...(available === undefined ? {} : { available }),
+      segmentTokens: 1_000,
+      mapMaxTokens: 8_192,
+      maxSegments: 4,
+      maxMapCalls: 16,
+      maxSplitDepth: 2,
+      singleShotMaxTokens: 250_000,
+    };
+    await chunkedSummarize({
+      input: { messages: messages(2, 100) },
+      budget,
+      deps: {
+        log: () => {},
+        isOverflow: () => false,
+        mapSegment: async (prompt) => {
+          prompts.push(prompt);
+          return { text: '段摘要' };
+        },
+        synthesize: async () => ({ summary: [{ type: 'text', text: '总摘要' }] }),
       },
-      synthesize: async () => ({ summary: [{ type: 'text', text: '总摘要' }] }),
-    },
-  });
-  assert.ok(prompts.length >= 1);
-  assert.ok(prompts.every((prompt) => !prompt.includes('older line(s) omitted')));
+    });
+    assert.ok(prompts.length >= 1, `available=${String(available)} 不应退化成零段`);
+    assert.ok(prompts.every((prompt) => !prompt.includes('older line(s) omitted')));
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -175,7 +177,6 @@ test('1.41.4：journal 记录 attach / 手动超时 / 手动生命周期，路�
     journalPath,
   });
   driver.attach();
-  driver.noteManualTimeout({ sessionId: 'session-x', timeoutMs: 1_800_000 });
   driver.noteManual({ sessionId: 'session-x', outcome: 'start', timeoutMs: 1_800_000 });
   driver.noteManual({ sessionId: 'session-x', outcome: 'timeout', elapsedMs: 1_800_001, timeoutMs: 1_800_000 });
   const lines = fs
@@ -184,7 +185,6 @@ test('1.41.4：journal 记录 attach / 手动超时 / 手动生命周期，路�
     .split('\n')
     .map((line) => JSON.parse(line));
   assert.equal(lines[0].kind, 'attach');
-  assert.equal(lines.some((entry) => entry.kind === 'manual-timeout'), true);
   assert.equal(lines.some((entry) => entry.kind === 'manual-start'), true);
   const timedOut = lines.find((entry) => entry.kind === 'manual-timeout' && entry.elapsedMs);
   assert.ok(timedOut, '超时事件应带实际耗时');
@@ -219,9 +219,9 @@ test('1.41.4：journal 禁用/不可写时不影响压缩（diag 里路径为 nu
     journalPath: null,
   });
   disabled.attach();
-  disabled.noteManualTimeout({});
+  disabled.noteManual({ sessionId: 'x', outcome: 'timeout' });
   assert.equal(disabled.diag().journalPath, null);
-  assert.doesNotThrow(() => disabled.noteManualTimeout({ sessionId: 'x' }));
+  assert.doesNotThrow(() => disabled.noteManual({ sessionId: 'x', outcome: 'failed', code: 'X' }));
 });
 
 test('1.41.4：日志超过上限会轮转，不会无限增长', () => {
@@ -238,7 +238,7 @@ test('1.41.4：日志超过上限会轮转，不会无限增长', () => {
   driver.attach();
   // 造一个超过上限的文件，下一次写入应把它轮转为 .1。
   fs.writeFileSync(journalPath, 'x'.repeat(COMPACT_JOURNAL_MAX_BYTES + 10));
-  driver.noteManualTimeout({ sessionId: 'rotate' });
+  driver.noteManual({ sessionId: 'rotate', outcome: 'timeout', timeoutMs: 1_800_000 });
   assert.equal(fs.existsSync(`${journalPath}.1`), true, '应生成 .1 轮转文件');
   assert.ok(fs.statSync(journalPath).size < COMPACT_JOURNAL_MAX_BYTES);
   fs.rmSync(dir, { recursive: true, force: true });

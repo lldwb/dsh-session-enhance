@@ -3,6 +3,25 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.41.5 — 2026-12-07
+
+### 修：按独立审查修正 1.41.4 的文案与死代码
+
+1.41.4 的独立审查（另一位审查者通读 diff）指出三处问题，本版处理：
+
+1. **文案过强**：README/CHANGELOG 原写「被丢弃内容在 checkpoint 里标注 `[N older line(s) omitted ...]`」，
+   实际该标记只是插进**发给摘要模型的 transcript 首行**，最终 checkpoint 由模型生成、不保证逐字回显。
+   已改成「喂给摘要模型，摘要可能不逐字保留」。
+2. **死代码**：`driver.noteManualTimeout` 没有任何生产调用者（超时路径走的是 `noteManual('timeout')`），
+   已删除；文档同步改为「超时写 `manual-timeout`（由 `noteManual` 统一写出）」。
+3. **`available=0` 未覆盖**：新增测试覆盖 `undefined / 0 / 负数 / NaN / 非数字` 五种取值，
+   确认都会退回旧上限而不是退化成零段摘要。
+
+**边界（如实说明）**：journal 轮转在 Windows 多进程共享同一 DSH_HOME 时 `rename` 可能失败；
+失败被吞掉并继续追加（不轮转、不影响压缩），此时单文件可能超过 512KB 上限——已在 CHANGELOG 注明。
+
+验证：`node --test "test/**/*.test.mjs"` → **457 tests / 457 pass / 0 fail**。
+
 ## 1.41.4 — 2026-12-07
 
 ### 修「手动压缩永远做不完」：300 秒上限 + 工作量无界 + 失败无痕迹
@@ -31,8 +50,9 @@
    钳制 60s–2h），面板路径读取它；abort 文案带上实际秒数（`manual compaction timed out after 1800s`），
    超时同时写压缩日志（`noteManualTimeout`）。
 2. **分块工作量收敛到一个窗口**：`workTokens = min(segmentTokens × maxSegments, budget.available)`，
-   只摘要「最新一个窗口」，更旧的整段丢弃并保留 `[N older line(s) omitted ...]` 标记；
-   `available` 缺失/非法时退回旧上限，行为不变。
+   只摘要「最新一个窗口」，更旧的整段丢弃，并把 `[N older line(s) omitted ...]` 作为 transcript 首行
+   **喂给摘要模型**（最终 checkpoint 由模型生成，不保证逐字回显该标记）；
+   `available` 缺失/非法/≤0 时退回旧上限，行为不变。
 3. **新增压缩诊断日志** `<DSH_HOME>/dsh-session-enhance/compact-journal.jsonl`（512KB 轮转，
    写盘失败自动禁用、绝不影响压缩）：记录 `attach`、`l2-start/l2-done/l2-failed/l2-no-engine`、
    `overflow-seen/attempt/done/failed`（含 reason: no-engine / reentry / compaction-error）、
@@ -42,6 +62,8 @@
      `agentPresets.serviceFor` / `agent.ctx.get` / `host ctx.get`），用来定位「指挥者 preset 隔离组
      下引擎解析不到」这类问题——本轮真实 Loader 复现显示现场最可能就是这条路径（未最终确证）。
    - 面板手动压缩的 start / end / 耗时 / 超时全部入 journal：以前这条路径在宿主日志里完全不可见。
+   - journal 轮转在 Windows 多进程共享同一 DSH_HOME 时 `rename` 可能失败：失败会被吞掉并继续追加
+     （不轮转、不影响压缩），此时单文件可能超过 512KB 上限。
 
 **验证**：`node --test "test/**/*.test.mjs"` → **457 tests / 457 pass / 0 fail**；
 新增 `test/compact-timeout-journal.test.mjs`（9 条）：默认 30 分钟、timeoutMs 读配置并钳制、

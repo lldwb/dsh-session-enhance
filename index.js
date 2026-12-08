@@ -52,6 +52,7 @@ import { buildResumeSubagentsTool } from './lib/tools/subagents.mjs';
 import { BUILD } from './lib/build.mjs';
 import { createContextHandler, installContextChannel, MANUAL_COMPACT_TIMEOUT_MS } from './lib/context/host.mjs';
 import { createCompactionDriver, defaultCompactJournalPath, installEagerSummarizer } from './lib/compact/host.mjs';
+import { installCompactionReasoningEffort } from './lib/compact/summary-effort.mjs';
 import { readOption } from './lib/compact/options.mjs';
 import { createSubagentHandler } from './lib/subagent/host.mjs';
 
@@ -139,6 +140,9 @@ export function apply(ctx, config) {
   );
 
   // 分级自动压缩：L1 修剪 / L2 修剪+摘要 / L3 溢出恢复，全部由 autoCompact 控制。
+  // 1.41.7：先给 Host 的 llm 服务装上「压缩请求补 reasoningEffort」包装——官方单次摘要
+  // 不经过我们的分块入口，只能在服务层覆盖（详见 lib/compact/summary-effort.mjs）。
+  installCompactionReasoningEffort(ctx, { logger: ctx.logger });
   const driver = createCompactionDriver({
     ctx,
     readAutoCompact,

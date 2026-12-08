@@ -3,6 +3,33 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.41.7 — 2026-12-08
+
+### 修复：压缩摘要请求缺 `reasoningEffort` → 上游 400 与无退避重试风暴
+
+全库取证：412 条 `compaction/end.error` 里 **322 条（78%）** 是同一条
+`400 Invalid option: expected one of "off"|"low"|"medium"|"high"|"xhigh"|"max"`，
+只分布在 4 个会话、其中两个是 160/153 次的重试风暴。对照同一会话的正常回合：
+`request/header.config` 明确带 `reasoningEffort:"max"` 且成功；而压缩摘要的两个入口
+（官方 `summarizeWithLlm` 与本插件的分块摘要）都**没有传 `reasoningEffort`**，
+上游因此拒绝请求（错误允许集合里也没有 DSH 的 `minimal`）。
+
+修法（`lib/compact/summary-effort.mjs`）：
+
+- 给所有 `purpose === 'compaction'` 的 `llm.stream()` 补显式 effort：优先用会话当前模型选择
+  的值（正常请求正在用、上游接受）；`off` / `minimal` / 缺失 / 读不到时回退 `low`
+  （不能回退 `off`：适配层会把 `off` 翻译成“省略”，重新踩同一个坑）；
+- 单次摘要走官方 `summarizeWithLlm`，无法传参 → 在 Host `llm` 服务上包一层 `stream`
+  （只动 compaction 用途、显式值不覆盖、幂等、卸载可恢复）；分块摘要（本插件入口）
+  另外直接传参，两条路径都覆盖；
+- 新增 `test/compact-reasoning-effort.test.mjs`（取值策略 / 不覆盖显式值 / 普通请求不动 /
+  找不到 agent 回退 / 卸载恢复 / 无 llm 服务 no-op）。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"`：全绿（33+ 个测试文件，详见本次提交）；
+- 预期效果（按取证口径）：压缩错误率 75.6% → 16.5% 量级（剩下的才是真实的连接/超时/503）。
+
 ## 1.41.6 — 2026-12-07
 
 ### 修：测试会污染真实压缩日志（阻断级审查项）+ 三处语义修正

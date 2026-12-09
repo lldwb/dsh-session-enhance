@@ -3,6 +3,33 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.43.2 — 2026-12-09
+
+### 可诊断性：区分「会话级压缩锁」与普通 busy + 提供只读检测与修复脚本
+
+**背景**：用户问「为什么一个会话在压缩，另一个会话就不能压缩」时，排查发现存在两种完全不同的
+`busy`：① 另一个会话正在压缩（正常互斥，且 1.43.1 已修客户端误置灰）；② **本会话日志里有未收尾的
+`compaction/start`**——上次压缩被宿主强杀/重启打断留下的**永久**会话级锁，重启也不清除，
+而官方只回一句「this process has an active compaction」，无法区分。
+
+**改动**：
+
+1. `lib/compact/lock.mjs`：按官方规则实现只读判定（从尾部取最近的 `compaction/start|end`；
+   未配对 start 且其后没有 `session/end-seed` → 锁定），附 `describeCompactionLock()` 人话诊断。
+2. Host：新增 `driver.inspectCompactionLock(sessionId)`（读一次会话日志，失败静默返回 undefined）。
+3. 手动压缩失败路径：当官方返回 busy 时复核该会话锁；确实锁住则返回
+   **`STALE_COMPACTION_LOCK`**（带 `staleStartSeq` 与 `repairScript`），并写 journal
+   `manual-failed code=STALE_COMPACTION_LOCK staleStartSeq=…`，不再笼统报「会话正忙」。
+4. **`scripts/repair-compaction-lock.mjs`**：给未收尾的 `compaction/start` 补一条带 `error` 的
+   `compaction/end`（不伪造摘要、不改表层）；**默认 dry-run**、写前备份、写后重读复核；
+   已解锁的会话明确回「无需修复」。
+5. **防回归静态门禁**：`test/compaction-lock.test.mjs` 断言 `client.js` 不再出现页面级
+   `contextActionState` 单例、必须使用 `contextActionStates` Map 与按会话取状态的函数、
+   RPC 必须用点击时捕获的 `sessionId`——防止 1.43.1 的「一个会话压缩、所有会话按钮置灰」回归。
+
+**验证**：`node --test` 全绿（新增 6 条：锁判定三种形态、补写事件形状、dry-run/apply+备份+复核、
+无需修复路径、客户端静态门禁）。
+
 ## 1.43.1 — 2026-12-09
 
 ### 修复：一个会话在压缩时，另一个会话的「压缩」按钮也显示「压缩中…」并置灰

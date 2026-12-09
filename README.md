@@ -281,6 +281,19 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 **压缩失败的建议按 `stop_reason` 口径分类**：`lastError` RPC 会把最近一次 `compaction/end.error` 分成 `OUTPUT_CAP`（输出上限截断 → 调大 maxTokens / 降低 `summaryReasoningEffort`）、`UPSTREAM_TRANSIENT`（429/5xx → 稍后重试）、`OVERFLOW`（摘要请求超窗 → 减少历史或更早压缩）、`ABORTED`（用户中止）与 `SUMMARY_UNUSABLE`（换摘要模型），并各给一条可执行建议。
 
+**会话级压缩锁（残留 `compaction/start`）**：DSH 的压缩互斥是**按会话的日志标记**——`compaction/start` 没有配对 `compaction/end`、且其后没有 `session/end-seed` 时，该会话的手动/自动压缩都会被拒（宿主重启也不清除）。官方文案只回一句「active compaction」，容易和「另一处在压」混淆。本插件在压缩失败为 busy 时会读该会话日志复核：确实锁住时返回 **`STALE_COMPACTION_LOCK`**（带 `staleStartSeq` 与修复脚本路径），而不是笼统的「会话正忙」。
+
+修复这个锁用 `scripts/repair-compaction-lock.mjs`（**默认 dry-run**、写前自动备份、写后复核；只需给 session id / 会话目录 / 日志文件）：
+
+```powershell
+# 先看要补什么（不写）
+node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.dsh
+# 确认后写入（写入前会备份成 <日志>.bak-<时间戳>）
+node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.dsh --apply
+```
+
+写入的是一条带 `error` 的 `compaction/end`（表示那次压缩失败结束、没有提交 checkpoint），不伪造摘要、不改表层。**宿主在跑时不要执行**（两个写者会互相覆盖），先完全退出应用。
+
 **两个硬保护**：
 
 - **单次摘要输入上限按窗口取比例**：`min(可用预算, max(250K, 窗口 × 0.8))`（1M 窗口 ≈ 800K tokens）；超过它才分块。官方单次请求在超大输入（约 2.1M 字符）上会抛 `RangeError: Maximum call stack size exceeded`（已验证：同一份输入分块正常），所以栈溢出 / 超窗 / 超时都按「可回退」处理——单次失败会安全退到分块，而不是整次判死；段上限仍收敛到 120K。

@@ -183,8 +183,8 @@ test('summarizer：resolveChunkBudget 按窗口扣预留与工具后取一半，
   assert.equal(budget.segmentTokens, Math.min(120_000, Math.floor(expectedAvailable * 0.5)));
   assert.equal(budget.mapMaxTokens > 0, true);
   assert.equal(budget.maxSplitDepth > 0, true);
-  // 单次摘要上限远低于窗口：大会话直接分块，不再撞官方单次路径。
-  assert.equal(budget.singleShotMaxTokens, 250_000);
+  // 1.43.0：单次摘要上限 = min(可用预算, max(250K, 窗口 × 0.8))；100K 窗口下被可用预算夹到 82,952。
+  assert.equal(budget.singleShotMaxTokens, Math.min(expectedAvailable, 250_000));
   assert.ok(budget.singleShotMaxTokens < 1_048_576);
 });
 

@@ -91,15 +91,21 @@ test('tiers：resolveTier 在两级阈值处切换（1M 窗口，余量不构成
   assert.equal(resolveTier({ ...base, totalTokens: 0 }).compactThresholdTokens, 800_000);
 });
 
-test('tiers：阈值按官方公式被 headroom 夹住（小窗口）', () => {
-  // 官方：min(窗口×0.8, 窗口−预留−65536)。128k 窗口 + 8k 预留 → 预算 54,464，
-  // 于是 0.8×128k=102,400 被压到 54,464 —— 而不是 96,000（只按窗口比例算的结果）。
+test('tiers：阈值按官方公式被 headroom + 摘要预留夹住（小窗口）', () => {
+  // 官方：min(窗口×0.8, 窗口−预留−65536)；1.43.0 再扣摘要输出预留
+  //（min(16,384, 窗口×5%) —— 128k 窗口下是 6,400）。
+  // 128k 窗口 + 8k 预留 → 预算 120,000−65,536−6,400 = 48,064，
+  // 于是 0.8×128k=102,400 被压到 48,064 —— 而不是 96,000（只按窗口比例算的结果）。
   // 预算成为约束时 L1/L2 阈值相同（都等于预算），这是官方公式的直接后果。
   const small = { contextWindow: 128_000, maxTokens: 8_000 };
-  assert.equal(resolveTier({ ...small, totalTokens: 54_463 }).tier, TIER.NONE);
-  assert.equal(resolveTier({ ...small, totalTokens: 54_464 }).tier, TIER.COMPACT);
-  assert.equal(resolveTier({ ...small, totalTokens: 0 }).compactThresholdTokens, 54_464);
-  assert.equal(resolveTier({ ...small, totalTokens: 0 }).pruneThresholdTokens, 54_464);
+  assert.equal(resolveTier({ ...small, totalTokens: 48_063 }).tier, TIER.NONE);
+  assert.equal(resolveTier({ ...small, totalTokens: 48_064 }).tier, TIER.COMPACT);
+  assert.equal(resolveTier({ ...small, totalTokens: 0 }).compactThresholdTokens, 48_064);
+  assert.equal(resolveTier({ ...small, totalTokens: 0 }).pruneThresholdTokens, 48_064);
+  // 摘要预留按窗口比例收敛：1M 窗口取满 16,384（且不改变 0.8 比例约束下的阈值）。
+  const big = resolveTier({ contextWindow: 1_000_000, maxTokens: 0, totalTokens: 0 });
+  assert.equal(big.summaryReserveTokens, 16_384);
+  assert.equal(big.compactThresholdTokens, 800_000);
 });
 
 test('tiers：窗口小于压缩余量时返回 NO_PRESSURE_BUDGET（不压缩，而不是永远压）', () => {
@@ -447,7 +453,9 @@ test('driver：pruneAll / describe / diag 的稳定形状', async () => {
     maxOverflowRetries: DEFAULT_MAX_OVERFLOW_RETRIES,
     autoFailureLimit: DEFAULT_AUTO_FAILURE_LIMIT,
     // 1.42.0：摘要 effort 可配置（默认 low）。
-    summaryReasoningEffort: 'low'
+    summaryReasoningEffort: 'low',
+    // 1.43.0：摘要输出预留（对齐 Claude Code 的 reservedTokensForSummary）。
+    summaryReserveTokens: 16_384
   });
   const diag = env.driver.diag();
   assert.equal(diag.hasCompaction, true);

@@ -277,9 +277,13 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 **段摘要的输出上限会自适应**：第一次用 8K；若 finish 是 `max-tokens` 且正文为空（典型是 reasoning 吃满），自动降 effort 到 `low` 并把输出上限放大到 16K 重试一次。官方单次摘要的同类失败（`summarization truncated at the token cap (incomplete checkpoint)`）也会按「可回退」处理，转分块摘要，而不是让整次压缩失败。
 
+**摘要输出预留与「单次优先」**（对齐 Claude Code 的 `reservedTokensForSummary`）：压力预算里除了「主请求输出预留 + headroom」之外，再扣一份摘要自身的输出预留（默认 16K，小窗口收敛到窗口的 5%），保证**摘要请求自己也装得下**，而不是等它超窗后靠分块救。单次摘要的输入上限也从固定 250K 改为 `min(可用预算, max(250K, 窗口 × 0.8))`（1M 窗口 ≈ 800K，覆盖「触发时被压范围 ≈ 0.64×窗口」）：大会话优先走官方单次（复用前缀缓存、少一个「某个段摘要失败就整次失败」的单点），只有超过窗口比例、或单次真的抛超窗/栈溢出/超时才退到分块。
+
+**压缩失败的建议按 `stop_reason` 口径分类**：`lastError` RPC 会把最近一次 `compaction/end.error` 分成 `OUTPUT_CAP`（输出上限截断 → 调大 maxTokens / 降低 `summaryReasoningEffort`）、`UPSTREAM_TRANSIENT`（429/5xx → 稍后重试）、`OVERFLOW`（摘要请求超窗 → 减少历史或更早压缩）、`ABORTED`（用户中止）与 `SUMMARY_UNUSABLE`（换摘要模型），并各给一条可执行建议。
+
 **两个硬保护**：
 
-- **单次摘要输入上限 250K tokens**：超过就直接分块。官方单次请求在超大输入（约 2.1M 字符）上会抛 `RangeError: Maximum call stack size exceeded`（已验证：同一份输入分块正常）；因此大会话不再尝试单次，段上限也收敛到 120K。
+- **单次摘要输入上限按窗口取比例**：`min(可用预算, max(250K, 窗口 × 0.8))`（1M 窗口 ≈ 800K tokens）；超过它才分块。官方单次请求在超大输入（约 2.1M 字符）上会抛 `RangeError: Maximum call stack size exceeded`（已验证：同一份输入分块正常），所以栈溢出 / 超窗 / 超时都按「可回退」处理——单次失败会安全退到分块，而不是整次判死；段上限仍收敛到 120K。
 - **`RangeError` 也按「可回退」处理**：单次摘要抛栈溢出时回退分块，并**记住该会话**（后续直接分块），不再每次先浪费几秒撞一遍；分块路径的段摘要与总摘要同样把栈溢出当可回退（二分/截断/去掉 system 头重试）——摘要调用链路里没有任何一步会把栈溢出当成终局失败。
 
 覆盖所有入口：自动压力压缩（L2）、溢出恢复（L3）、手动 `/compact`（面板按钮与打字命令）与切模型的压力检查都走同一个 `summarize`，所以「Compaction could not produce a useful summary」这类自身超窗失败在四条路径上一并消失。

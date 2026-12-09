@@ -3,6 +3,48 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.43.0 — 2026-12-09
+
+### 对齐 Claude Code 的压缩设计：摘要输出预留 + 单次优先（分块降为兜底）+ 失败按 stop_reason 分类
+
+**背景（对 1.42.0 的复盘）**：1.42.0 修掉了「段摘要输出预算被 reasoning 吃光」，但仍是
+「先分块」的形态——而分块是 DSH 特有适配（官方 `compaction-basic` 的摘要请求是重放被压范围，
+大会话必超窗）。对照 Claude Code 的公开资料（官方 context-window / errors 文档、平台
+「compaction on demand」文档、社区源码分析仓库 how-claude-code-works、issue #42055）：
+
+- CC 的摘要**单次**执行，并且把 `min(模型最大输出, 20,000)`（p99.99 摘要输出 17,387 tokens）
+  作为 `reservedTokensForSummary` 从窗口里扣掉再算自动压缩阈值，另留 13,000 buffer；
+- CC 也踩过「压缩确定性失败 → 每回合重试」：官方错误文档写明 v2.1.269 之前「无法总结完整交换
+  时压缩总是失败，处于该状态的会话每个回合都会再次撞到同一错误」；社区补丁 issue #42055 记录
+  最高 3,272 次连续失败，随后源码加入 `MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES = 3` 熔断；
+- CC/官方 compaction API 用 `stop_reason` 分流失败：`max_tokens` → 用更大 max_tokens 重发；
+  `model_context_window_exceeded` → 更短指令/更少消息；其余 → 不带摘要继续、以后再压。
+
+本次把三处能对齐的设计搬进 DSH 侧（不修改随附包，仍只在运行期包 `summarize()`）：
+
+1. **摘要输出预留**（`lib/compact/tiers.mjs`）：压力预算改为
+   `窗口 − 主请求输出预留 − headroom − 摘要预留`；摘要预留默认 16,384、按窗口 5% 收敛
+   （`summaryReserveFor`）。`compactionBudget` 另给官方摘要输出预算设**下限**，部署把
+   `compaction-basic.maxTokens` 配成 0/很小时也不会「以为装得下、实际摘要请求自己超窗」。
+   `resolveTier` 把生效的 `summaryReserveTokens` 带进决策与 `diag`。
+2. **单次摘要优先**（`lib/compact/summarizer.mjs` + `lib/compact/host.mjs`）：单次输入上限
+   从固定 250K 改为 `min(可用预算, max(250K, 窗口 × 0.8))`（1M 窗口 ≈ 800K）——官方
+   `compaction-basic` 触发时保留 16% 尾部，被压范围最大约 `0.8×窗口 − 0.16×窗口 = 0.64×窗口`，
+   再乘保守估算 1.25 约 0.8×窗口，所以真实大会话会走单次（复用前缀缓存、少一个分块单点失败面）。
+   **超时也按可回退**：单次请求放大后更可能慢到超时，新增 `isTimeoutFailure`，单次超时退到
+   更小的分块请求，而不是整次判死（段摘要仍按瞬态重试，不会把「上游慢」误当「段太大」）。
+3. **失败分类补齐**（`lib/compact/host.mjs` 的 `lastCompactionError`）：新增 `OUTPUT_CAP`
+   （输出上限截断）分类与建议（调大 maxTokens / 降低 `summaryReasoningEffort`），
+   与 `UPSTREAM_TRANSIENT` / `OVERFLOW` / `ABORTED` / `SUMMARY_UNUSABLE` 并存。
+
+**测试**：新增 `test/compact-single-shot.test.mjs`（摘要预留收敛/预算公式/阈值不受影响、
+单次上限按窗口与可用预算夹取、800K 估算走单次、`isTimeoutFailure`、单次超时→分块且记住会话、
+`OUTPUT_CAP` 与既有分类）；
+`test/compact.test.mjs` 更新小窗口阈值用例（128K：54,464 → 48,064）与 `describe` 形状。
+
+**验证**：`node --test "test/**/*.test.mjs"` → **500 tests / 500 pass / 0 fail**；
+真实 Loader 沙箱回归与独立审查见提交记录。
+
 ## 1.42.0 — 2026-12-09
 
 ### 修复：分块摘要 `segment summary hit the token cap with no text`（压缩反复失败）+ 确定性失败冷却

@@ -2434,8 +2434,48 @@ window.__ModuleLoader__.load({
     /** 当前激活会话 id：由 session tracker 的挂载/卸载维护。 */
     let activeContextSessionId = '';
 
-    /** 面板动作的瞬时状态。 */
-    const contextActionState = { busy: false, note: '' };
+    /**
+     * 面板动作的瞬时状态：**按会话隔离**（1.43.1）。
+     *
+     * 以前是页面级单例 `{ busy, note }`：A 会话点「压缩」后，切到 B 会话打开面板，
+     * B 的按钮也会显示「压缩中…」并置灰——用户看到的是「A 在压缩，B 就不能压缩了」。
+     * 服务端的压缩锁本身是**按会话**的（官方 `assertNoActiveCompaction(session)` 检查
+     * 该会话日志里未配对的 `compaction/start`），所以客户端也不该把它扩大成全局。
+     *
+     * 键 = 会话 id；''（面板还没绑定会话）用 {@link CONTEXT_ACTION_NONE} 占位。
+     *
+     * @type {Map<string, { busy: boolean, note: string }>}
+     */
+    const contextActionStates = new Map();
+
+    /** 面板还没绑定会话时的状态键。 */
+    const CONTEXT_ACTION_NONE = '__none__';
+
+    /**
+     * 归一化动作状态的键。
+     *
+     * @param {unknown} sessionId - 会话 id。
+     * @returns {string} 状态键。
+     */
+    function contextActionKeyOf(sessionId) {
+      return typeof sessionId === 'string' && sessionId !== '' ? sessionId : CONTEXT_ACTION_NONE;
+    }
+
+    /**
+     * 取/建某个会话的动作状态。
+     *
+     * @param {unknown} sessionId - 会话 id。
+     * @returns {{ busy: boolean, note: string }} 该会话的状态。
+     */
+    function contextActionStateFor(sessionId) {
+      const key = contextActionKeyOf(sessionId);
+      let state = contextActionStates.get(key);
+      if (state === undefined) {
+        state = { busy: false, note: '' };
+        contextActionStates.set(key, state);
+      }
+      return state;
+    }
 
     /** 动作行/提示的 DOM 标记（只命中本插件自己的节点，不碰官方 DOM）。 */
     const CONTEXT_ACTIONS_ATTR = 'data-dsh-enhance-context-actions';
@@ -2466,7 +2506,8 @@ window.__ModuleLoader__.load({
     let contextAutoProbeSession = '';
     let contextObserver = null;
     let contextInterval = null;
-    let contextNoteTimer;
+    /** 各会话的「提示自动消失」定时器（1.43.1 起按会话隔离）。 */
+    const contextNoteTimers = new Map();
 
     /**
      * 判断一个 `role=dialog` 元素是不是官方 **ContextMeter（「上下文已用」）** 面板。
@@ -2683,18 +2724,19 @@ window.__ModuleLoader__.load({
         && contextPressureTokens !== null
         && windowSize - contextPressureTokens <= CONTEXT_NEAR_LIMIT_REMAINING_TOKENS;
       const nearLimit = byRatio || byRemaining;
-      const baseLabel = contextActionState.note === '' ? t('context.compactRow') : contextActionState.note;
+      const actionState = contextActionStateFor(activeContextSessionId);
+      const baseLabel = actionState.note === '' ? t('context.compactRow') : actionState.note;
       const suffix = [];
-      if (contextActionState.note === '') {
+      if (actionState.note === '') {
         if (autoText !== '') suffix.push(autoText);
         if (nearLimit) suffix.push(t('context.nearLimit'));
         if (contextBreakerOpen) suffix.push(t('context.breakerOpen'));
       }
       const nextLabel = suffix.length === 0 ? baseLabel : `${baseLabel} · ${suffix.join(' · ')}`;
       if (label.textContent !== nextLabel) label.textContent = nextLabel;
-      const nextButtonText = contextActionState.busy ? t('context.compacting') : t('context.compact');
+      const nextButtonText = actionState.busy ? t('context.compacting') : t('context.compact');
       if (button.textContent !== nextButtonText) button.textContent = nextButtonText;
-      const nextDisabled = contextActionState.busy || contextCanCompact === false;
+      const nextDisabled = actionState.busy || contextCanCompact === false;
       if (button.disabled !== nextDisabled) button.disabled = nextDisabled;
       let nextTitle = contextCanCompact === false ? t('context.unavailable') : t('context.compactTitle');
       if (contextCanCompact !== false && contextPruneRatio !== null && contextCompactRatio !== null) {
@@ -2772,22 +2814,26 @@ window.__ModuleLoader__.load({
     }
 
     async function runContextCompact(ctx, t) {
-      if (contextActionState.busy) return;
-      if (activeContextSessionId === '') {
+      // 1.43.1：进入时锁定**本会话**（而不是页面级单例）——压缩期间切到别的会话，
+      // 别的会话仍可独立压缩；本会话重复点击则直接忽略。
+      const sessionId = activeContextSessionId;
+      const actionState = contextActionStateFor(sessionId);
+      if (actionState.busy) return;
+      if (sessionId === '') {
         setContextNote(t('context.failed', { code: 'NO_LIVE_AGENT' }), ctx, t);
         return;
       }
       const connection = ctx.connection;
       const rpc = connection !== undefined && connection !== null ? connection.rpc : undefined;
       if (rpc === undefined || rpc === null || typeof rpc.call !== 'function') {
-        setContextNote(t('context.transport'), ctx, t);
+        setContextNote(t('context.transport'), ctx, t, sessionId);
         return;
       }
-      contextActionState.busy = true;
-      contextActionState.note = '';
+      actionState.busy = true;
+      actionState.note = '';
       scheduleContextActionRender(ctx, t);
       try {
-        const result = await rpc.call(CONTEXT_RPC_CHANNEL, 'compact', { sessionId: activeContextSessionId });
+        const result = await rpc.call(CONTEXT_RPC_CHANNEL, 'compact', { sessionId });
         const value = result !== null && typeof result === 'object' && result.ok === true ? result.value : undefined;
         const pruned = value !== undefined && typeof value.pruned === 'number' ? value.pruned : 0;
         if (value !== undefined && value.compacted === true) {
@@ -2803,13 +2849,15 @@ window.__ModuleLoader__.load({
                 ? t('context.compacted', { items, tokens: formatCompactTokens(tokens) })
                 : t('context.compactedGeneric'),
             ctx,
-            t
+            t,
+            sessionId
           );
         } else if (value !== undefined && value.reason === 'NO_RANGE') {
           setContextNote(
             pruned > 0 ? t('context.prunedOnly', { pruned }) : t('context.noRange'),
             ctx,
-            t
+            t,
+            sessionId
           );
         } else {
           const error = result !== null && typeof result === 'object' ? result.error : undefined;
@@ -2820,19 +2868,20 @@ window.__ModuleLoader__.load({
           const base = contextNoteForCode(t, code);
           // 1.35.0：同一条 SUMMARY_FAILED 底下可能是限流、超窗或用户中止；
           // 拉一次诊断把真实原因与建议一起显示，别让用户反复点压缩。
-          const diagnosis = await fetchCompactionDiagnosis(rpc, activeContextSessionId);
+          const diagnosis = await fetchCompactionDiagnosis(rpc, sessionId);
           setContextNote(
             diagnosis !== null && diagnosis.advice !== undefined && diagnosis.advice !== ''
               ? `${base} · ${diagnosis.advice}`
               : base,
             ctx,
-            t
+            t,
+            sessionId
           );
         }
       } catch {
-        setContextNote(t('context.transport'), ctx, t);
+        setContextNote(t('context.transport'), ctx, t, sessionId);
       } finally {
-        contextActionState.busy = false;
+        actionState.busy = false;
         // 压缩后重新探测：压力、熔断状态与阈值可能都变了。
         contextAutoProbeSession = '';
         scheduleContextActionRender(ctx, t);
@@ -2862,15 +2911,19 @@ window.__ModuleLoader__.load({
      * @param {(key: string, params?: any) => string} t - 词典绑定。
      * @returns {void}
      */
-    function setContextNote(note, ctx, t) {
-      contextActionState.note = note;
+    function setContextNote(note, ctx, t, sessionId = activeContextSessionId) {
+      // 1.43.1：按会话存提示（以前是页面级单例，切会话后会把 A 的结果显示给 B）。
+      const key = contextActionKeyOf(sessionId);
+      contextActionStateFor(sessionId).note = note;
       scheduleContextActionRender(ctx, t);
-      if (contextNoteTimer !== undefined) clearTimeout(contextNoteTimer);
-      contextNoteTimer = setTimeout(() => {
-        contextNoteTimer = undefined;
-        contextActionState.note = '';
+      const previous = contextNoteTimers.get(key);
+      if (previous !== undefined) clearTimeout(previous);
+      const timer = setTimeout(() => {
+        contextNoteTimers.delete(key);
+        contextActionStateFor(sessionId).note = '';
         scheduleContextActionRender(ctx, t);
       }, 6000);
+      contextNoteTimers.set(key, timer);
     }
 
     /**
@@ -2939,16 +2992,13 @@ window.__ModuleLoader__.load({
         clearInterval(contextInterval);
         contextInterval = null;
       }
-      if (contextNoteTimer !== undefined) {
-        clearTimeout(contextNoteTimer);
-        contextNoteTimer = undefined;
-      }
+      for (const timer of contextNoteTimers.values()) clearTimeout(timer);
+      contextNoteTimers.clear();
       if (typeof document !== 'undefined') {
         for (const row of document.querySelectorAll(`[${CONTEXT_ACTIONS_ATTR}]`)) row.remove();
         for (const style of document.querySelectorAll('[data-dsh-enhance-context-style]')) style.remove();
       }
-      contextActionState.busy = false;
-      contextActionState.note = '';
+      contextActionStates.clear();
     }
 
     /**

@@ -328,29 +328,34 @@ test('driver：溢出恢复是安全网，autoCompact 关闭时也介入', async
   assert.equal(attempts, 1);
 });
 
-test('driver：自动压缩连续失败 3 次后熔断，空闲（轮结束）后重置', async () => {
+test('driver：暂时性失败连续 3 次后熔断，空闲（轮结束）后重置', async () => {
   const env = makeDriverEnvironment({ auto: true, totalTokens: 900_000 });
   const agent = makeAgent();
   let attempts = 0;
   env.engine.compactIfNeeded = async () => {
     attempts += 1;
-    throw new Error('summary rejected');
+    // 1.42.0：确定性失败第一次就进入冷却（见 compact-summary-cap 的用例）；
+    // 这里的「3 次熔断 + 空闲重置」语义针对**暂时性**失败（429/503）。
+    throw new Error('503 {"error":{"message":"Service temporarily unavailable"}}');
   };
 
-  // 前三次都会真正尝试，每次都被 onPreStep 吞掉（不抛给宿主）。
+  // 前三次都会真正尝试（每次内部还有有界重试），每次都被 onPreStep 吞掉（不抛给宿主）。
   for (let index = 0; index < 3; index += 1) {
     await env.driver.onPreStep({ agent, signal: { aborted: false } }, async () => undefined);
   }
-  assert.equal(attempts, 3);
+  assert.ok(attempts >= 3, `引擎至少被调用 ${attempts} 次`);
   assert.equal(env.driver.statusFor(agent).breakerOpen, true);
   assert.equal(env.driver.statusFor(agent).autoFailures, 3);
+  assert.equal(env.driver.statusFor(agent).lastFailureKind, 'transient');
+  assert.equal(env.driver.statusFor(agent).cooldownUntil, null, '暂时性失败不设冷却');
 
   // 熔断后第 4 次不再调用引擎。
+  const before = attempts;
   await env.driver.onPreStep({ agent, signal: { aborted: false } }, async () => undefined);
-  assert.equal(attempts, 3);
+  assert.equal(attempts, before);
   assert.equal(env.driver.statusFor(agent).breakerOpen, true);
 
-  // 一轮结束（idle）后重置，下一轮重新给机会。
+  // 一轮结束（idle）后重置，下一轮重新给机会（暂时性失败才这样）。
   env.driver.onStatus({ agent, status: 'idle' });
   assert.equal(env.driver.statusFor(agent).breakerOpen, false);
   assert.equal(env.driver.statusFor(agent).autoFailures, 0);
@@ -361,7 +366,7 @@ test('driver：自动压缩成功后清零失败计数', async () => {
   const agent = makeAgent();
   let shouldFail = true;
   env.engine.compactIfNeeded = async () => {
-    if (shouldFail) throw new Error('boom');
+    if (shouldFail) throw new Error('503 {"error":{"message":"Service temporarily unavailable"}}');
     return { shadowedSeqs: [1, 2], shadowedTokenCount: 100 };
   };
   for (let index = 0; index < 2; index += 1) {
@@ -440,13 +445,20 @@ test('driver：pruneAll / describe / diag 的稳定形状', async () => {
     warningRatio: DEFAULT_WARNING_RATIO,
     headroomTokens: 65_536,
     maxOverflowRetries: DEFAULT_MAX_OVERFLOW_RETRIES,
-    autoFailureLimit: DEFAULT_AUTO_FAILURE_LIMIT
+    autoFailureLimit: DEFAULT_AUTO_FAILURE_LIMIT,
+    // 1.42.0：摘要 effort 可配置（默认 low）。
+    summaryReasoningEffort: 'low'
   });
   const diag = env.driver.diag();
   assert.equal(diag.hasCompaction, true);
   assert.equal(diag.hasPruner, true);
   assert.equal(diag.hasTokenMeter, true);
   assert.equal(typeof diag.guardedEngines, 'number');
+  // 1.42.0：压缩计数与最近失败原文进入 diag。
+  assert.equal(diag.l2Attempts, 0);
+  assert.equal(diag.l2Failures, 0);
+  assert.equal(diag.lastFailure, null);
+  assert.equal(typeof diag.summaryReasoningEffort, 'string');
 });
 
 test('driver：pruneIfNeeded 在压力未达 L1 阈值时跳过修剪（不再「先剪后失败」）', () => {

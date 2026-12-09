@@ -1,16 +1,28 @@
 /**
- * 1.41.7：压缩摘要请求的 reasoningEffort 修复。
+ * 压缩摘要请求的 reasoningEffort：1.41.7 的补值 + 1.42.0 的「默认 low / 可配置 inherit」。
  *
- * 现场：322/412 条 `compaction/end.error` 是上游 400（reasoningEffort 非法/缺失），
- * 只出现在压缩路径；正常回合都显式带 `max` 并成功。这里钉住补值策略与包装行为。
+ * 现场 A（1.41.7）：322/412 条 `compaction/end.error` 是上游 400（reasoningEffort 非法/缺失），
+ * 只出现在压缩路径；正常回合都显式带 `max` 并成功。
+ *
+ * 现场 B（1.42.0，session-9c876ab3）：1.41.7 之后压缩仍然全失败，
+ * `compaction/end.error` 变成 `segment summary hit the token cap with no text`——
+ * 分段摘要继承会话的 `max`，reasoning 把 8192 输出上限吃光、正文为空。
+ * 所以默认改成 `low`，并保留 `inherit` 以便回到旧行为。
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  DEFAULT_SUMMARY_EFFORT,
+  DEFAULT_SEGMENT_OUTPUT_CAP,
+  DEFAULT_SEGMENT_OUTPUT_TOKENS,
+  SUMMARY_EFFORT_INHERIT,
   SUMMARY_REASONING_FALLBACK,
   installCompactionReasoningEffort,
+  normalizeSummaryEffort,
+  planSummaryAttempts,
+  resolveSummaryEffort,
   summaryReasoningEffort,
   withSummaryReasoning,
 } from '../lib/compact/summary-effort.mjs';
@@ -20,12 +32,9 @@ function agentWith(effort) {
   return { session: { requestHeader: () => ({ config: { reasoningEffort: effort } }) } };
 }
 
-test('1.41.7：摘要 effort 优先用会话当前值', () => {
+test('1.41.7：会话 effort 读取（off / minimal / 缺失 / 抛错 → low）', () => {
   assert.equal(summaryReasoningEffort(agentWith('max')), 'max');
   assert.equal(summaryReasoningEffort(agentWith('high')), 'high');
-});
-
-test('1.41.7：off / minimal / 缺失 / 读取抛错 → 回退 low（off 会被适配层翻译成省略）', () => {
   assert.equal(summaryReasoningEffort(agentWith('off')), SUMMARY_REASONING_FALLBACK);
   assert.equal(summaryReasoningEffort(agentWith('minimal')), SUMMARY_REASONING_FALLBACK);
   assert.equal(summaryReasoningEffort(agentWith(undefined)), SUMMARY_REASONING_FALLBACK);
@@ -34,14 +43,76 @@ test('1.41.7：off / minimal / 缺失 / 读取抛错 → 回退 low（off 会被
   assert.equal(summaryReasoningEffort(broken), SUMMARY_REASONING_FALLBACK);
 });
 
+test('1.42.0：normalizeSummaryEffort——inherit 原样、off/minimal 归一 low、非法值回默认', () => {
+  assert.equal(normalizeSummaryEffort('inherit'), SUMMARY_EFFORT_INHERIT);
+  assert.equal(normalizeSummaryEffort('INHERIT'), SUMMARY_EFFORT_INHERIT);
+  assert.equal(normalizeSummaryEffort('minimal'), DEFAULT_SUMMARY_EFFORT);
+  assert.equal(normalizeSummaryEffort('off'), DEFAULT_SUMMARY_EFFORT);
+  assert.equal(normalizeSummaryEffort('LOW'), 'low');
+  assert.equal(normalizeSummaryEffort('max'), 'max');
+  assert.equal(normalizeSummaryEffort('  high  '), 'high');
+  assert.equal(normalizeSummaryEffort(undefined), DEFAULT_SUMMARY_EFFORT);
+  assert.equal(normalizeSummaryEffort(''), DEFAULT_SUMMARY_EFFORT);
+  assert.equal(normalizeSummaryEffort('nonsense'), DEFAULT_SUMMARY_EFFORT);
+  assert.equal(normalizeSummaryEffort(42), DEFAULT_SUMMARY_EFFORT);
+});
+
+test('1.42.0：resolveSummaryEffort——默认用配置值，inherit 才读会话', () => {
+  assert.equal(DEFAULT_SUMMARY_EFFORT, 'low');
+  assert.equal(resolveSummaryEffort(agentWith('max'), undefined), 'low', '默认不再继承 max');
+  assert.equal(resolveSummaryEffort(agentWith('max'), 'medium'), 'medium');
+  assert.equal(resolveSummaryEffort(agentWith('max'), 'inherit'), 'max', 'inherit 恢复旧行为');
+  assert.equal(resolveSummaryEffort(agentWith('off'), 'inherit'), 'low', '会话 off 时仍回退 low');
+  assert.equal(resolveSummaryEffort(undefined, 'inherit'), 'low');
+});
+
+test('1.42.0：planSummaryAttempts——首次用配置 effort，输出上限不足时降 low 并放大预算', () => {
+  const plan = planSummaryAttempts({ effort: 'low', maxTokens: DEFAULT_SEGMENT_OUTPUT_TOKENS, capMaxTokens: DEFAULT_SEGMENT_OUTPUT_CAP });
+  assert.equal(plan.length, 2, '至少两次尝试：首次 + 空正文重试');
+  assert.equal(plan[0].effort, 'low');
+  assert.equal(plan[0].maxTokens, DEFAULT_SEGMENT_OUTPUT_TOKENS);
+  assert.equal(plan[1].effort, 'low');
+  assert.ok(plan[1].maxTokens >= 16_384 && plan[1].maxTokens <= DEFAULT_SEGMENT_OUTPUT_CAP, `重试预算 ${plan[1].maxTokens}`);
+});
+
+test('1.42.0：planSummaryAttempts——高 effort 时重试会强制降到 low', () => {
+  const plan = planSummaryAttempts({ effort: 'max', maxTokens: 8_192, capMaxTokens: 32_768 });
+  assert.equal(plan[0].effort, 'max', '首次尊重调用方 effort');
+  assert.equal(plan[1].effort, 'low', '空正文重试必须降到 low');
+  assert.equal(plan.length, 2, '最多两次（每次模型调用都可能是分钟级）');
+});
+
+test('1.42.0：planSummaryAttempts——已在上限且 effort 已是 low 时不重复同样的尝试', () => {
+  const plan = planSummaryAttempts({ effort: 'low', maxTokens: 32_768, capMaxTokens: 32_768 });
+  assert.equal(plan.length, 1);
+  assert.deepEqual({ effort: plan[0].effort, maxTokens: plan[0].maxTokens }, { effort: 'low', maxTokens: 32_768 });
+});
+
+test('1.42.0：planSummaryAttempts——inherit 在计划层按默认 low 处理（调用方应先解析）', () => {
+  const plan = planSummaryAttempts({ effort: 'inherit', maxTokens: 8_192 });
+  assert.equal(plan[0].effort, 'low');
+  assert.equal(plan[1].effort, 'low');
+});
+
+test('1.42.0：planSummaryAttempts——非法/缺失参数回落到默认值', () => {
+  const plan = planSummaryAttempts({});
+  assert.equal(plan[0].effort, DEFAULT_SUMMARY_EFFORT);
+  assert.equal(plan[0].maxTokens, DEFAULT_SEGMENT_OUTPUT_TOKENS);
+  assert.ok(plan[1].maxTokens <= DEFAULT_SEGMENT_OUTPUT_CAP);
+  const weird = planSummaryAttempts({ effort: 'weird', maxTokens: -5, capMaxTokens: 0 });
+  assert.equal(weird[0].effort, DEFAULT_SUMMARY_EFFORT);
+  assert.ok(weird[0].maxTokens >= 1_024);
+});
+
 test('1.41.7：withSummaryReasoning 不覆盖显式 effort、不改入参', () => {
   const explicit = { purpose: 'compaction', reasoningEffort: 'xhigh' };
-  assert.equal(withSummaryReasoning(explicit, agentWith('max')), explicit, '显式值原样返回');
+  assert.equal(withSummaryReasoning(explicit, agentWith('max'), 'low'), explicit, '显式值原样返回');
   const options = { purpose: 'compaction' };
-  const next = withSummaryReasoning(options, agentWith('max'));
-  assert.equal(next.reasoningEffort, 'max');
+  const next = withSummaryReasoning(options, agentWith('max'), undefined);
+  assert.equal(next.reasoningEffort, 'low', '1.42.0：默认 low');
   assert.equal(options.reasoningEffort, undefined, '不得修改入参');
   assert.equal(next.purpose, 'compaction');
+  assert.equal(withSummaryReasoning(options, agentWith('max'), 'inherit').reasoningEffort, 'max');
 });
 
 test('1.41.7：包装只给 purpose=compaction 且缺 effort 的调用补值，并可按卸载恢复', () => {
@@ -72,7 +143,7 @@ test('1.41.7：包装只给 purpose=compaction 且缺 effort 的调用补值，�
 
   const compaction = { purpose: 'compaction', sessionId: 's1' };
   void llm.stream(compaction);
-  assert.equal(calls.at(-1).reasoningEffort, 'max');
+  assert.equal(calls.at(-1).reasoningEffort, 'low', '1.42.0：默认补 low，而不是继承 max');
   assert.equal(compaction.reasoningEffort, undefined, '不得改调用方 options');
 
   void llm.stream({ purpose: 'chat', sessionId: 's1' });
@@ -82,10 +153,73 @@ test('1.41.7：包装只给 purpose=compaction 且缺 effort 的调用补值，�
   assert.equal(calls.at(-1).reasoningEffort, 'high', '显式值不被覆盖');
 
   void llm.stream({ purpose: 'compaction', sessionId: 'unknown' });
-  assert.equal(calls.at(-1).reasoningEffort, SUMMARY_REASONING_FALLBACK, '找不到 agent 时回退');
+  assert.equal(calls.at(-1).reasoningEffort, 'low', '找不到 agent 时仍是 low');
 
   for (const dispose of disposers) dispose();
   assert.equal(llm.stream, original, '卸载后恢复原方法');
+});
+
+test('1.42.0：包装读 readEffort——inherit 时跟随会话，显式档位覆盖默认', () => {
+  const calls = [];
+  const llm = {
+    stream(options) {
+      calls.push(options);
+      return (async function* empty() {})();
+    },
+  };
+  const agent = agentWith('max');
+  const ctx = {
+    get(name) {
+      if (name === 'llm') return llm;
+      if (name === 'agents') return { get: () => agent };
+      return undefined;
+    },
+    effect(fn) {
+      return fn();
+    },
+  };
+  installCompactionReasoningEffort(ctx, { readEffort: () => 'inherit' });
+  void llm.stream({ purpose: 'compaction', sessionId: 's1' });
+  assert.equal(calls.at(-1).reasoningEffort, 'max', 'inherit 恢复 1.41.7 行为');
+
+  // 同一实例不会被重复包装：改 readEffort 需要新的 llm 实例。
+  const llm2 = { stream(options) { calls.push(options); return (async function* empty() {})(); } };
+  const ctx2 = {
+    get(name) {
+      if (name === 'llm') return llm2;
+      if (name === 'agents') return { get: () => agent };
+      return undefined;
+    },
+    effect(fn) {
+      return fn();
+    },
+  };
+  installCompactionReasoningEffort(ctx2, { readEffort: () => 'medium' });
+  void llm2.stream({ purpose: 'compaction', sessionId: 's1' });
+  assert.equal(calls.at(-1).reasoningEffort, 'medium');
+});
+
+test('1.42.0：readEffort 抛错时回落到默认 low', () => {
+  const calls = [];
+  const llm = {
+    stream(options) {
+      calls.push(options);
+      return (async function* empty() {})();
+    },
+  };
+  const ctx = {
+    get(name) {
+      return name === 'llm' ? llm : undefined;
+    },
+    effect() {},
+  };
+  installCompactionReasoningEffort(ctx, {
+    readEffort: () => {
+      throw new Error('config gone');
+    },
+  });
+  void llm.stream({ purpose: 'compaction', sessionId: 's1' });
+  assert.equal(calls.at(-1).reasoningEffort, 'low');
 });
 
 test('1.41.7：没有 llm 服务时安装是 no-op，不抛错', () => {

@@ -15,8 +15,11 @@ import {
   CONTEXT_WINDOW_EXCEEDED_CODE,
   describeFailure,
   failureFacts,
+  isMaxTokensFailure,
   isOverflowDetail,
   isOverflowFailure,
+  isRecoverableSummaryFailure,
+  isStackOverflowError,
 } from '../lib/compact/overflow.mjs';
 
 test('overflow：真实日志里的四种超限文案都识别为超限', () => {
@@ -127,4 +130,46 @@ test('overflow：failureFacts 记录 code/message/status，describeFailure 截�
   assert.equal(described.status, 400);
   assert.ok(described.message.length <= 301);
   assert.match(described.message, /Input too long/);
+});
+
+// ---------------------------------------------------------------------------
+// 1.42.0：输出上限截断（MAX_TOKENS）与「可回退摘要失败」分类
+// ---------------------------------------------------------------------------
+
+test('1.42.0：isMaxTokensFailure 识别官方单次摘要截断与分块段摘要空正文', () => {
+  // 官方 `summarizeWithLlm` 的 finish === max-tokens 错误（compaction-basic 源码原文）。
+  const official = new Error('summarization truncated at the token cap (incomplete checkpoint)');
+  official.code = 'MAX_TOKENS';
+  assert.equal(isMaxTokensFailure(official), true);
+  // 本插件分块摘要的错误（现场 session-9c876ab3 的 compaction/end.error 原文）。
+  const segment = new Error('segment summary hit the token cap with no text');
+  segment.code = 'MAX_TOKENS';
+  assert.equal(isMaxTokensFailure(segment), true);
+  // 只有文案、没有 code 也要认。
+  assert.equal(isMaxTokensFailure({ message: 'segment summary hit the token cap with no text' }), true);
+  assert.equal(isMaxTokensFailure({ message: 'summarization truncated at the token cap' }), true);
+});
+
+test('1.42.0：isMaxTokensFailure 不误判超限/限流/空响应', () => {
+  assert.equal(isMaxTokensFailure(new Error("maximum context length is 1048576 tokens")), false);
+  assert.equal(isMaxTokensFailure(new Error('429 Upstream rate limit exceeded')), false);
+  assert.equal(isMaxTokensFailure(new Error('model returned a completed response with no content')), false);
+  assert.equal(isMaxTokensFailure(undefined), false);
+  assert.equal(isMaxTokensFailure('plain string'), false);
+});
+
+test('1.42.0：isRecoverableSummaryFailure 覆盖超限 / 栈溢出 / 输出上限三类', () => {
+  const overflow = new Error("this model's maximum context length is 1048576 tokens, but the prompt contains 1049641 input tokens");
+  const stack = new RangeError('Maximum call stack size exceeded');
+  const cap = new Error('segment summary hit the token cap with no text');
+  cap.code = 'MAX_TOKENS';
+  assert.equal(isRecoverableSummaryFailure(overflow), true);
+  assert.equal(isRecoverableSummaryFailure(stack), true);
+  assert.equal(isRecoverableSummaryFailure(cap), true);
+  // 非摘要自身问题：认证/配额/协议错误不在此列。
+  assert.equal(isRecoverableSummaryFailure(new Error('401 invalid api key')), false);
+  assert.equal(isRecoverableSummaryFailure(new Error('insufficient_quota')), false);
+  assert.equal(isRecoverableSummaryFailure(undefined), false);
+  // 复核栈溢出识别本身（这个测试是 1.42.0 里新增 import 的来源）。
+  assert.equal(isStackOverflowError(stack), true);
 });

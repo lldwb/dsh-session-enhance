@@ -3,6 +3,83 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.42.0 — 2026-12-09
+
+### 修复：分块摘要 `segment summary hit the token cap with no text`（压缩反复失败）+ 确定性失败冷却
+
+**现场（四份真实会话，同一根因）**：
+
+| 会话 | 窗口 | 模型配置 | compaction 事件 | 单次耗时 |
+|---|---|---|---|---|
+| `session-9c876ab3`（E:\鸡器官识别） | 1M，压力 80.7–81.3% | sub2api / deepseek-flash / `reasoningEffort:"max"` | 5 次 start：2 次 cap-no-text + 3 次 aborted | 197 / 350 / 469 / 1800 / 26s |
+| `session-333917ef`（E:\顺灵 Boardmate） | 1M，压力升到 90.6% | 同上 | 13 次 start：**12 次** cap-no-text | 108–1968s（中位 255s） |
+| `b2c9b40e`（333917ef 的子代理会话） | 同上 | 同上 | **7 次** cap-no-text | — |
+| `session-af588779`（ungrouped） | 同上 | 同上 | 1 次 cap-no-text（手动压缩） | 263s |
+
+全库快照：`segment summary hit the token cap with no text` 共 **22 次 / 4 个会话 / 3 个工作区**
+（12-08 15:57Z → 12-09 12:11Z，取证时仍在增长）；**2026-12-09 全天压缩 0 成功**。
+四份会话累计失败等待 **约 150 分钟**。
+
+根因链：1.41.7 给压缩摘要补了**会话当前**的 `reasoningEffort`（现场是 `max`），而分块路径的
+段摘要输出上限固定 **8192**——推理 token 与正文共用同一份预算，reasoning 吃满后正文为空，
+finish 是 `max-tokens`，插件抛 `segment summary hit the token cap with no text`，整次压缩判死。
+1.41.7 之前（不传 effort）这一层表现为上游 400；补上 effort 后变成「每次 2–6 分钟、必然空正文」。
+另外，熔断在 `agent/status → idle` 时被重置，确定性失败因此**每回合重试一次**：会话压力不降
+（333917ef 触发规模 800,665 → 905,908 tokens 单调上升），循环持续恶化。
+
+**改动**：
+
+1. **摘要 effort 可配置、默认 `low`**（`lib/compact/summary-effort.mjs` + `Config.summaryReasoningEffort`）：
+   `low` / `medium` / `high` / `xhigh` / `max` / `inherit`（`minimal`、`off` 归一化为 `low`；
+   `inherit` = 跟随会话，即 1.41.7 的旧行为）。官方单次摘要（Host `llm.stream` 包装）与分块段摘要
+   走同一配置。
+2. **段摘要输出上限自适应重试**：第一次 8K；若 `max-tokens` 且正文为空，自动降 effort 到 `low`
+   并把上限放大到 16K（最多 32K）重试一次，而不是让整次压缩失败。
+3. **单次摘要的 `MAX_TOKENS`（官方 `summarization truncated at the token cap (incomplete checkpoint)`）
+   归入「可回退」**：转分块摘要，而不是整次判死。
+4. **分块路径把 JS 栈溢出当可回退**：段摘要二分/截断、总摘要去掉 system 头再重试，
+   避免「一段炸掉 → 前面所有段白做」。
+5. **确定性失败冷却**：失败分类为 `transient` / `aborted` / `deterministic`；确定性失败第一次即设
+   15 分钟冷却（`REASON.COOLDOWN`），冷却期 pre-step 不再推迟、不再调用引擎，`agent/status → idle`
+   也不重置（暂时性失败仍按回合重置）。手动压缩不受冷却限制。
+6. **可观测性**：`l2-*` 与分块/段日志全部带 `sessionId`；新增 `single-shot-recoverable` /
+   `chunked-start|done|failed` / `segment-start|done|failed`（含 `attempt` / `effort` / `maxTokens` /
+   `elapsedMs` / `promptChars` / `textChars`）；`l2-failed` 带 `failureKind` / `cooldownMs`；
+   闸门的早退原因（`COOLDOWN` / `DEFERRED_TO_TURN_STOPPING` / `COMPACT_LIMIT_PER_TURN` / `BREAKER_OPEN`）
+   会写回 `lastDecision`（否则面板只能看到闸门之前的原始决策）；`get` RPC 透出
+   `cooldownUntil` / `cooldownRemainingMs` / `lastFailureKind`。
+   `diag` 新增 `l2Attempts` / `l2Successes` / `l2Failures` / `chunkedRuns` / `chunkedSegmentCalls` /
+   `chunkedFailures` / `singleShotRecoveries` / `lastFailure`（含会话、code、是否输出上限/栈溢出）/
+   `lastSuccessAt` / `deterministicCooldownMs`；`statusFor` 新增 `cooldownUntil` /
+   `cooldownRemainingMs` / `lastFailureKind`；`summaryReasoningEffort` 在 diag/journal 里显示
+   **归一化后的真实生效值**（`minimal`/`off` 显示 `low`）。
+7. **测试**：新增 `test/compact-summary-cap.test.mjs`（预算上限、栈溢出恢复、总摘要降级、
+   单次 MAX_TOKENS → 分块、段输出上限重试、journal/diag 字段、冷却与空闲重置语义、
+   手动重置清冷却、`COOLDOWN` 写回 `lastDecision`）；
+   `test/compact-reasoning-effort.test.mjs`、`test/overflow.test.mjs`、`test/context.test.mjs`
+   同步扩展（effort 归一化/解析/尝试计划、`isMaxTokensFailure` / `isRecoverableSummaryFailure`、
+   `get` RPC 新字段）。
+
+**验证**：
+
+- `node --test "test/**/*.test.mjs"` → **489 tests / 489 pass / 0 fail**；
+- 真实 Loader（devkit headless 沙箱）：插件 5 行全部加载、`session_overview` 真实执行且输出通过运行时校验，
+  无 `did not activate` / `tool returned invalid output`；沙箱已清理；
+- `scripts/e2e/selftest.mjs`（压缩协议 fixture）→ **42/42 passed**；
+- 门禁：locale / tool-names 通过；release 仅 `v1.42.0` tag 缺失（提交后补 tag）；
+- 真实现场复算：默认 `low` 下段摘要不再把输出预算耗在 reasoning 上；即便某次仍空正文，
+  自动重试一次而不是整次失败；确定性失败不再每回合重试。
+
+**已知边界（如实登记）**：journal 里另有 97 条 `l2-failed` = `Maximum call stack size exceeded`
+（2026-12-08 08:16–19:16），**没有**对应的 `compaction/start` / `compaction/end`，且 `l2-*`
+当时不带 sessionId —— 无法归因到具体会话与阶段，属引擎事务之外的另一条失败路径。
+本期只补了归因能力（`l2-*` 带 sessionId、`l2-failed` 带 `stackOverflow` / `failureKind` 标记）
+与摘要链路的栈溢出恢复，**不在本期声称已定位/修复该 97 次**；下次复现可直接定位。
+
+**生效方式**：Host 半改动（`index.js` / `lib/**`），**重启 DSH 应用**后生效（重启会 dispose
+正在跑的子代理，先确认没有在跑的回合）。`summaryReasoningEffort` 是 volatile 配置，
+设置页保存 / profile patch 修改后下一次压缩即生效。
+
 ## 1.41.7 — 2026-12-08
 
 ### 修复：压缩摘要请求缺 `reasoningEffort` → 上游 400 与无退避重试风暴

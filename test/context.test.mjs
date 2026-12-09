@@ -117,7 +117,11 @@ test('get：返回压力与窗口，并说明压缩是否可用', async () => {
       headroomTokens: null,
       // 1.41.0：压缩时机门闩（回答「为什么还推迟 / 为什么现在压」）。
       providerOverflow: false,
-      deferredPending: false
+      deferredPending: false,
+      // 1.42.0：确定性失败冷却（回答「为什么现在是 COOLDOWN」）。
+      cooldownUntil: null,
+      cooldownRemainingMs: 0,
+      lastFailureKind: null
     }
   });
 });

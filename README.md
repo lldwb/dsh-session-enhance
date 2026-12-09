@@ -270,13 +270,17 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 1. **预算内**：原样走官方单次摘要（保留前缀缓存复用，行为与没装插件一致）；
 2. **预算外，或单次仍超窗**：把被压缩消息转成纯文本 transcript → 按「窗口 − 摘要输出预留 − 工具 schema − 指令余量」切段 → 逐段用 `ctx.llm.stream` 出小摘要（输出上限 8K、不带工具 schema）→ 段摘要足够小就直接拼、放不下再逐级合并 → 最后把「系统提示 + 汇总」交给**官方原 summarizer** 出结构化 checkpoint；
-3. **段内再次超窗**：二分该段重试（深度 ≤ 6）；单条消息就超预算时头尾截断并标注（只影响本次摘要输入，不改会话）；模型调用总次数有上限（48 次）。
+3. **段内再次超窗**：二分该段重试（深度 ≤ 6）；单条消息就超预算时头尾截断并标注（只影响本次摘要输入，不改会话）；**段级调用**总数有上限（48 次；每次段调用自身还可能有瞬态重试与输出上限重试，真实模型请求会更多）。
    整个压缩仍是**一个事务**（一次 `compaction/start` … `compaction/end`、一次表层替换）；任何一步走到上限都**失败退出**，绝不写半截摘要。
+
+**摘要推理档位（`summaryReasoningEffort`）**：压缩摘要默认用 `low` 的 reasoning effort，而不是继承会话当前档位。原因：会话常用 `max`，而摘要任务是「压缩一段 transcript」，深度推理既不需要，又会把输出上限烧掉——推理 token 与正文共用同一个 `maxTokens`，推理吃满时正文为空，压缩会以 `segment summary hit the token cap with no text` 判死。`low` 同时也是上游允许集合里最低的非 `off` 值（`off` 会被适配层翻译成「省略」，触发 400）。需要旧行为时在 profile 补丁里配 `summaryReasoningEffort: inherit`（跟随会话档位）。
+
+**段摘要的输出上限会自适应**：第一次用 8K；若 finish 是 `max-tokens` 且正文为空（典型是 reasoning 吃满），自动降 effort 到 `low` 并把输出上限放大到 16K 重试一次。官方单次摘要的同类失败（`summarization truncated at the token cap (incomplete checkpoint)`）也会按「可回退」处理，转分块摘要，而不是让整次压缩失败。
 
 **两个硬保护**：
 
 - **单次摘要输入上限 250K tokens**：超过就直接分块。官方单次请求在超大输入（约 2.1M 字符）上会抛 `RangeError: Maximum call stack size exceeded`（已验证：同一份输入分块正常）；因此大会话不再尝试单次，段上限也收敛到 120K。
-- **`RangeError` 也按「可回退」处理**：单次摘要抛栈溢出时回退分块，并**记住该会话**（后续直接分块），不再每次先浪费几秒撞一遍。
+- **`RangeError` 也按「可回退」处理**：单次摘要抛栈溢出时回退分块，并**记住该会话**（后续直接分块），不再每次先浪费几秒撞一遍；分块路径的段摘要与总摘要同样把栈溢出当可回退（二分/截断/去掉 system 头重试）——摘要调用链路里没有任何一步会把栈溢出当成终局失败。
 
 覆盖所有入口：自动压力压缩（L2）、溢出恢复（L3）、手动 `/compact`（面板按钮与打字命令）与切模型的压力检查都走同一个 `summarize`，所以「Compaction could not produce a useful summary」这类自身超窗失败在四条路径上一并消失。
 
@@ -288,7 +292,7 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 **分块工作量上限**：分块摘要只处理「最新一个窗口」的原文（`min(段上限 × 段数, 有效窗口)`），更旧的内容整段丢弃，并把 `[N older line(s) omitted ...]` 这行**喂给摘要模型**（作为 transcript 首行），提示它这段历史已被省略；最终 checkpoint 是模型生成的摘要，**不保证逐字回显该标记**。
 
-**压缩日志**：`<DSH_HOME>/dsh-session-enhance/compact-journal.jsonl`（512KB 轮转，写盘失败自动禁用）记录 `attach` / `l2-start` / `l2-done` / `l2-failed` / `overflow-seen|attempt|done|failed` / `manual-start|done|failed|no-range|timeout`。它用来回答「这次压缩到底走到了哪一步、为什么失败」，路径与可用性可在 RPC `diag.journalPath` / `diag.journalEnabled` 里读到。测试进程（`node --test`）下日志默认禁用，避免把伪记录写进真实目录；手动压缩记录里带 `elapsedMs`（含修剪）与 `pruneMs`（单独修剪耗时）。
+**压缩日志**：`<DSH_HOME>/dsh-session-enhance/compact-journal.jsonl`（512KB 轮转，写盘失败自动禁用）记录 `attach` / `l2-start` / `l2-done` / `l2-failed` / `overflow-seen|attempt|done|failed` / `manual-start|done|failed|no-range|timeout`，以及分块摘要的 `single-shot-recoverable` / `chunked-start|done|failed` / `segment-start|done|failed`。`l2-*` 与分块/段记录都带 `sessionId`，段记录还带 `attempt` / `effort` / `maxTokens` / `elapsedMs` / `promptChars` / `textChars`——用来回答「这次压缩到底走到了哪一步、哪一段卡了多久、为什么失败」。路径与可用性可在 RPC `diag.journalPath` / `diag.journalEnabled` 里读到，计数与最近失败原文在 `diag.l2Attempts` / `diag.l2Failures` / `diag.chunkedRuns` / `diag.lastFailure` 里。测试进程（`node --test`）下日志默认禁用，避免把伪记录写进真实目录；手动压缩记录里带 `elapsedMs`（含修剪）与 `pruneMs`（单独修剪耗时）。
 
 ### 摘要调用自身失败：暂时性上游错误重试
 
@@ -307,6 +311,15 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 这两条只改变「什么时候压」，不改阈值；`lastDecision` / `statusFor` 里能直接看到 `providerOverflow` 与 `deferredPending`。
 
+### 失败熔断与确定性冷却
+
+自动压缩有两层失败保护：**熔断**（连续失败 3 次，本轮不再尝试）与**冷却**（确定性失败第一次就触发）。
+
+- **暂时性失败**（429/503/连接错误/超时）：累计到 3 次熔断；熔断在 agent 空闲（回合结束）时重置，下一回合再给机会——上游恢复后压缩就能成功；
+- **确定性失败**（输出上限空正文、栈溢出、协议/配置错误）：**第一次就进入冷却**（15 分钟），冷却期内 pre-step 直接返回 `COOLDOWN`（不再推迟、不再调用引擎），空闲也**不**重置。
+
+为什么区分：确定性失败用同样的输入重试必然同样失败，而每次尝试对大会话是 2–33 分钟的阻塞；跨回合反复重试会把数分钟的空转累加成数十分钟。冷却把这段空转收敛到一次尝试。冷却期内 `lastDecision.reason` 为 `COOLDOWN`（面板 tooltip 直接显示），`get` RPC 另外透出 `cooldownUntil` / `cooldownRemainingMs` / `lastFailureKind`；冷却到期后自动恢复尝试；**手动压缩不受冷却限制**（用户随时可以自己点一次）。
+
 ### 引擎解析兜底与溢出诊断
 
 `agentService` 依赖 `agentPresets.serviceFor` / `agent.ctx.get`；两条都拿不到时，溢出恢复与自动压缩会**静默失效**。现在按 preset → agent ctx → Host 平面依次解析，全部失败时按 agent 告警一次；溢出恢复的计数（`overflowSeen` / `overflowAttempted` / `overflowFailed` / `overflowReentry` / `overflowLastError`）进入 `diag`（`overflowReentry > 0` 表示插件又在 append 发布窗口里写会话，属于插件缺陷；为 0 而 `overflowFailed > 0` 才是上游/摘要真失败），并改用带退避重试的调用。`agent/created` 时立刻给该 agent 可见的引擎装上分块摘要补丁，所以新进程里**直接输入 `/compact`**（不经过 pre-step）也有分块兜底。
@@ -323,6 +336,9 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
     pruneRatio: 0.7     # L1 阈值（默认 0.6）
     compactRatio: 0.85  # L2 阈值（默认 0.8）
 ```
+
+- `summaryReasoningEffort`（默认 `low`，volatile）：压缩摘要请求的 reasoning effort。合法值 `low` / `medium` / `high` / `xhigh` / `max` / `inherit`（`minimal` 与 `off` 归一化为 `low`）；`inherit` = 跟随会话当前档位（1.41.7 的旧行为）。默认 `low` 的理由见上文「摘要推理档位」：高 effort 会把输出上限烧在 reasoning 上，导致压缩失败且每次调用变慢。
+- `manualCompactTimeoutMs`（默认 `1800000`，即 30 分钟，volatile）：面板「压缩」按钮的等待上限（60s–2h）。打字 `/compact` 走官方命令链路，不受这个上限影响。
 
 `pruneRatio` 会被收敛到不大于 `compactRatio`（否则 L1 永不触发）。
 

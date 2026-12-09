@@ -99,6 +99,17 @@ export const Config = z.object({
   //
   // 默认 30 分钟：足够 8-12 段分块摘要 + 退避重试跑完；仍可配置（60s–2h）。
   manualCompactTimeoutMs: z.number().default(1_800_000).volatile(),
+  // 1.42.0：压缩摘要请求的 reasoning effort。
+  //
+  // 现场（session-9c876ab3，2026-12-09）：L2 深度压缩连续 5 次失败，error 都是
+  // `segment summary hit the token cap with no text`，每次 2–6 分钟，手动压缩跑满
+  // 1800 秒超时。根因是分段摘要**继承会话的 `reasoningEffort: "max"`**，而输出上限
+  // 只有 8192 —— reasoning 先把预算吃光，正文为空。
+  //
+  // 因此默认 `low`：摘要任务是「压缩一段 transcript」，不需要深度推理；需要旧行为时
+  // 显式配 `inherit`（仍然接受上游 400 的风险，见 lib/compact/summary-effort.mjs）。
+  // 合法值：inherit / low / medium / high / xhigh / max（minimal 与 off 归一化为 low）。
+  summaryReasoningEffort: z.string().default('low').volatile(),
 });
 
 export { BUILD };
@@ -142,11 +153,17 @@ export function apply(ctx, config) {
   // 分级自动压缩：L1 修剪 / L2 修剪+摘要 / L3 溢出恢复，全部由 autoCompact 控制。
   // 1.41.7：先给 Host 的 llm 服务装上「压缩请求补 reasoningEffort」包装——官方单次摘要
   // 不经过我们的分块入口，只能在服务层覆盖（详见 lib/compact/summary-effort.mjs）。
-  installCompactionReasoningEffort(ctx, { logger: ctx.logger });
+  // 1.42.0：effort 改为可配置（默认 low），不再一律继承会话的 max。
+  installCompactionReasoningEffort(ctx, {
+    logger: ctx.logger,
+    readEffort: () => readOption(config, 'summaryReasoningEffort', 'low'),
+  });
   const driver = createCompactionDriver({
     ctx,
     readAutoCompact,
     readTierRatios,
+    // 1.42.0：分块摘要的段 effort 同样走这个配置（默认 low；inherit 恢复旧行为）。
+    readSummaryEffort: () => readOption(config, 'summaryReasoningEffort', 'low'),
     logger: ctx.logger,
     // 1.41.4：压缩诊断日志（低频率、带轮转；写盘失败自动禁用，不影响主流程）。
     journalPath: defaultCompactJournalPath(),

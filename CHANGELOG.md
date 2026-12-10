@@ -3,6 +3,52 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.45.4 — 2026-12-10
+
+### 修复压缩无限嵌套：Cordis 代理让「按对象身份去重」永远失效，同一引擎被反复包 wrapper
+
+**现象**（会话 `session-a08fa16a`，小组长 remote-env-lead，19 回合 / 304 步 / 486 次工具调用）：
+自动压缩从 13:44 跑到 14:47（**63 分钟**）没有结束，用户中止时日志里**125 条
+`chunked-failed` 在 60ms 内一起冒泡**（`elapsedMs` 22s→3762s、`segmentCalls` 1→132）；
+紧接着手动 `/compact` 又跑了 23.5 分钟后 `SUMMARY_FAILED`。压缩日志显示同一会话
+`chunked-start` → `segment 1/1` → 再 `chunked-start` 无限循环，`available` 恒为 907721、
+`promptChars` 从 478415 缓慢降到 ~5000，没有一条 `chunked-done`。
+
+**根因**（不是「官方摘要内部重入」——1.45.0 的判断错了）：
+Cordis 的 service **每次属性访问都返回新的 Proxy**（`createTraceable` /
+`createShadowMethod`），所以 `installChunkedSummarizer` 里按对象身份的 `WeakSet` 去重
+**永远认不出同一条真实服务**。而 `agent/pre-step` 每一步都 `guardForAgent` →
+`ensureSummarizer`，于是同一引擎被反复包 wrapper：`original` 变成上一次的
+`patchedSummarize`，形成 `official ← patched_1 ← … ← patched_N` 的链（该会话 125 层）。
+每个 wrapper 的 `synthesizing` 是**自己的闭包变量**，只护得住自己那层；而
+`deps.synthesize()` 调到的 `original` 恰好是下一层 wrapper → 继续分块。会话级
+`forcedChunked`（单次摘要失败后记住）又让「摘要的摘要」每层都走分块，于是 125 层 ×
+每次一次段摘要调用 × 约 30 秒 = 63 分钟。
+
+**修法**：
+
+1. 用 `Symbol.for('dsh-session-enhance.chunked-summarizer')` 标记补丁函数，安装前检查
+   `original[mark] === true` —— 跨代理、跨模块实例都能去重，杜绝 wrapper 叠加；
+2. 增加 **driver 级、按会话 id 的跨 wrapper 深度护栏** `chunkedDepthBySession`：
+   本会话已有分块在跑时，任何再进入的摘要调用直接退回单次摘要，并记
+   `chunked-nested-refused` + 诊断计数 `chunkedNestedRefused`（正常恒为 0）；
+3. 安装时写 `summarizer-patched` 日志（`originalName` 必须是 `summarize`；若再出现
+   `patchedSummarize` 就是又叠了 wrapper）。
+
+**验证**：
+
+- 单测（`test/compact-quality.test.mjs`）：新增两条——① 用 Cordis 同款代理模拟
+  「每次访问都是新对象」，120 次 `ensureSummarizer` 后只安装 1 次、只发生 1 次分块；
+  ② 模拟历史遗留的第二层 wrapper，嵌套分块被深度护栏拒绝并留痕。**反证**：临时撤掉两处
+  修复后，第一条测试实际安装 **121 次**（`summarize` + 120 次 `patchedSummarize`）、
+  第二条拒绝次数为 0——与生产事故指纹一致。
+- 沙箱真实 Loader（web profile，强制分块验证）：修复前同一引擎被装 **3 次**
+  （`originalName: summarize → patchedSummarize → patchedSummarize`）、总摘要栈显示
+  `retryTransient → synthesize → original.call` 直接进到 `patchedSummarize`、3 层嵌套分块；
+  修复后 `summarizer-patched` **仅 1 次**、`chunked-start` **仅 1 次**（5.4 秒完成），
+  无嵌套。
+- 全量 `node --test`：552 → 553 条，全绿（新增 2 条、替换掉 1 条基于错误假设的护栏用例）。
+
 ## 1.45.3 — 2026-12-10
 
 ### 修复 1.45.1 的错误修法：按 seq 删撞号事件会留下 seq 缺口

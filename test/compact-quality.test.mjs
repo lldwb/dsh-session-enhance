@@ -17,6 +17,9 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
@@ -308,55 +311,128 @@ test('1.45.0：确定性失败仍然不重试（超窗 / 认证 / 输出上限�
 });
 
 // ---------------------------------------------------------------------------
-// E. 递归护栏：总摘要期间官方 summarizer 再调 engine.summarize 不得重入分块
+// E. 递归护栏：Cordis 代理下的重复安装 + 跨 wrapper 的深度护栏
 // ---------------------------------------------------------------------------
 
-test('1.45.0：官方总摘要内部再调 engine.summarize 时不再重入分块（真实事故：1800 秒超时）', async () => {
-  const { createCompactionDriver } = await import('../lib/compact/host.mjs');
-
-  const llmCalls = [];
-  const services = {
-    llm: {
-      async *stream(options) {
-        llmCalls.push(options);
-        yield { type: 'text-delta', index: 0, text: '段摘要' };
-        yield { type: 'finish', reason: { kind: 'stop' } };
-      },
+/** 模拟 Cordis service 代理：每次属性访问都返回新的 Proxy（真实行为）。 */
+function cordisLikeService(target) {
+  return new Proxy(target, {
+    get(t, prop, receiver) {
+      const value = Reflect.get(t, prop, receiver);
+      // `createShadowMethod`：函数属性每次读出来都是新的函数 Proxy。
+      if (typeof value === 'function') {
+        return new Proxy(value, {
+          apply: (fn, thisArg, args) => Reflect.apply(fn, thisArg, args),
+        });
+      }
+      return value;
     },
-    tokenMeter: { measure: () => ({ totalTokens: 0 }), estimateMessage: () => 10 },
-    agentPresets: { serviceFor: () => undefined },
-  };
-  const ctx = {
-    get: (name) => services[name],
-    on: () => () => {},
-    effect: (factory) => {
-      factory();
-      return () => {};
+    set(t, prop, value, receiver) {
+      return Reflect.set(t, prop, value, receiver);
     },
-    logger: { info() {}, warn() {}, debug() {} },
-  };
+  });
+}
 
-  const agent = {
+/** 读 journal 里某一类事件。 */
+function journalKinds(journalPath, kind) {
+  if (!fs.existsSync(journalPath)) return [];
+  return fs.readFileSync(journalPath, 'utf8').split('\n').filter(Boolean)
+    .map((line) => { try { return JSON.parse(line); } catch { return null; } })
+    .filter((entry) => entry !== null && entry.kind === kind);
+}
+
+const BIG_INPUT = {
+  messages: Array.from({ length: 6 }, (_, index) => ({
+    role: 'user',
+    content: [{ type: 'text', text: `m${index}-` + 'x'.repeat(30_000) }],
+  })),
+};
+
+function makeAgent(sessionId) {
+  return {
     options: { provider: 'test', model: 'test-model' },
     session: {
-      id: 's-recursion',
+      id: sessionId,
       requestContext: () => ({ contextWindow: 20_000 }),
       requestHeader: () => ({ config: { provider: 'test', model: 'test-model', maxTokens: 0 } }),
       surface: { replaceGeneration: 1 },
     },
     ctx: { get: () => undefined },
   };
+}
 
-  // 官方 summarizer：它内部会**再次调用 engine.summarize**（真实行为），
-  // 没有护栏时这会重新进入分块路径，形成无限递归。
-  let reentrantCalls = 0;
-  let engine;
-  const officialSummarize = async (input) => {
-    reentrantCalls += 1;
-    if (reentrantCalls === 1) {
-      // 第一次是「总摘要」：它按官方实现再调一次 engine.summarize。
-      await engine.summarize({ messages: [{ role: 'user', content: [{ type: 'text', text: 'again' }] }] }, agent, undefined);
-    }
+test('1.45.4：Cordis 代理下重复 ensureSummarizer 只装一次，不再叠 wrapper（真实事故：125 层嵌套分块）', async () => {
+  const { createCompactionDriver } = await import('../lib/compact/host.mjs');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-se-proxy-'));
+  const journalPath = path.join(dir, 'compact-journal.jsonl');
+
+  let officialCalls = 0;
+  const base = {
+    config: { maxTokens: 1024 },
+    summarize: async () => {
+      officialCalls += 1;
+      return {
+        summary: [{ type: 'text', text: 'final summary' }],
+        rawOutput: [{ type: 'text', text: 'final summary' }],
+        llmStreamCall: true,
+        provider: 'test',
+        model: 'test-model',
+        maxTokens: 1024,
+      };
+    },
+  };
+  // 每次访问都是**新代理**（真实 Cordis 行为）——这正是 WeakSet 去重失效的原因。
+  const services = {
+    llm: {
+      async *stream() {
+        yield { type: 'text-delta', index: 0, text: '段摘要' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      },
+    },
+    tokenMeter: { measure: () => ({ totalTokens: 0 }), estimateMessage: () => 10 },
+    agentPresets: { serviceFor: (_agent, name) => (name === 'compaction' ? cordisLikeService(base) : services[name]) },
+    compaction: cordisLikeService(base),
+  };
+  const ctx = {
+    get: (name) => services[name],
+    on: () => () => {},
+    effect: (factory) => { factory(); return () => {}; },
+    logger: { info() {}, warn() {}, debug() {} },
+  };
+
+  const agent = makeAgent('s-proxy-idempotent');
+  const driver = createCompactionDriver({ ctx, readAutoCompact: () => false, logger: ctx.logger, journalPath });
+  // 模拟真实频率：pre-step 每一步都装一次（生产事故里攒出 125 层）。
+  for (let index = 0; index < 120; index += 1) driver.ensureSummarizer(agent);
+
+  const result = await cordisLikeService(base).summarize(BIG_INPUT, agent, undefined);
+
+  const installs = journalKinds(journalPath, 'summarizer-patched');
+  const chunkedStarts = journalKinds(journalPath, 'chunked-start');
+  assert.equal(installs.length, 1, `应只安装一次，实际 ${installs.length} 次：${JSON.stringify(installs.map((e) => e.originalName))}`);
+  assert.equal(installs[0].originalName, 'summarize', '第一次安装的 original 必须是官方实现');
+  assert.equal(chunkedStarts.length, 1, `应只有一次分块，实际 ${chunkedStarts.length} 次（嵌套）`);
+  assert.equal(officialCalls, 1, '总摘要只应调用官方一次');
+  assert.ok(result !== undefined);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('1.45.4：跨 wrapper 的深度护栏——摘要的摘要绝不再分块', async () => {
+  const { createCompactionDriver } = await import('../lib/compact/host.mjs');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-se-depth-'));
+  const journalPath = path.join(dir, 'compact-journal.jsonl');
+
+  let officialCalls = 0;
+  const official = async () => {
+    officialCalls += 1;
     return {
       summary: [{ type: 'text', text: 'final summary' }],
       rawOutput: [{ type: 'text', text: 'final summary' }],
@@ -366,25 +442,44 @@ test('1.45.0：官方总摘要内部再调 engine.summarize 时不再重入分�
       maxTokens: 1024,
     };
   };
-  engine = { config: { maxTokens: 1024 }, summarize: officialSummarize };
+  const engine1 = { config: { maxTokens: 1024 }, summarize: official };
+  const services = {
+    llm: {
+      async *stream() {
+        yield { type: 'text-delta', index: 0, text: '段摘要' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      },
+    },
+    tokenMeter: { measure: () => ({ totalTokens: 0 }), estimateMessage: () => 10 },
+    agentPresets: { serviceFor: (_agent, name) => (name === 'compaction' ? engine1 : services[name]) },
+    compaction: engine1,
+  };
+  const ctx = {
+    get: (name) => services[name],
+    on: () => () => {},
+    effect: (factory) => { factory(); return () => {}; },
+    logger: { info() {}, warn() {}, debug() {} },
+  };
 
-  const driver = createCompactionDriver({ ctx, readAutoCompact: () => false, logger: ctx.logger });
+  const agent = makeAgent('s-depth-guard');
+  const driver = createCompactionDriver({ ctx, readAutoCompact: () => false, logger: ctx.logger, journalPath });
   driver.ensureSummarizer(agent);
 
-  // 输入足够大 → 走分块。
-  const big = {
-    messages: Array.from({ length: 6 }, (_, index) => ({
-      role: 'user',
-      content: [{ type: 'text', text: `m${index}-` + 'x'.repeat(30_000) }],
-    })),
-  };
-  const result = await engine.summarize(big, agent, undefined);
+  // 模拟历史遗留的第二层 wrapper：它的 summarize 直接调上一层（没有 1.45.4 的标记）。
+  const legacyWrapper = async (input, ag, signal) => engine1.summarize(input, ag, signal);
+  const engine2 = { config: { maxTokens: 1024 }, summarize: legacyWrapper };
+  driver.patchEngine(engine2);
 
-  assert.ok(result !== undefined, '压缩必须完成而不是无限递归');
-  // 官方 summarizer 只应被调用两次：一次总摘要 + 它内部那一次转发（都不再分块）。
-  assert.equal(reentrantCalls, 2, `官方 summarizer 调用次数应为 2，实际 ${reentrantCalls}`);
-  // 分块段调用只发生在外层那一次（内层转发被护栏拦下，不再产生新的段调用）。
-  assert.ok(llmCalls.length <= 8, `段调用不应因递归而膨胀，实际 ${llmCalls.length}`);
+  const result = await engine2.summarize(BIG_INPUT, agent, undefined);
+
+  const chunkedStarts = journalKinds(journalPath, 'chunked-start');
+  const refused = journalKinds(journalPath, 'chunked-nested-refused');
+  assert.equal(chunkedStarts.length, 1, `深度护栏应让嵌套那层不再分块，实际 chunked-start=${chunkedStarts.length}`);
+  assert.equal(refused.length, 1, '必须记录一次「嵌套分块被拒」的诊断（可观测性）');
+  assert.equal(refused[0].depth, 1);
+  assert.equal(officialCalls, 1);
+  assert.ok(result !== undefined);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('1.45.0：递归护栏不影响正常单次摘要路径', async () => {

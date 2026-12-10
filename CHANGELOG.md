@@ -3,6 +3,24 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.45.5 — 2026-12-10
+
+### 热载自愈：删掉旧版本留下的无标记 wrapper，避免 HMR 之后递归链继续存在
+
+1.45.4 修掉了「同一引擎被反复包 wrapper」的根因，但**已经装上去的旧 wrapper 还在**：
+旧版本（≤1.45.3）的补丁函数没有 `Symbol.for` 标记，而 HMR 热载只换模块、不重建引擎
+实例。于是热载后新代码会在旧链之上再装一层，递归仍会经由旧 wrapper 发生（实测热载后
+日志出现 3 条 `originalName: "patchedSummarize"` 的安装记录）。
+
+**修法**：安装前检查目标——若 `summarize` 是**实例 own property**、名字是
+`patchedSummarize` 且没有本版本标记，说明是自己上一个模块实例留下的，`Reflect.deleteProperty`
+删掉它让 `summarize` 回落到原型上的官方实现，再从干净状态安装；并记
+`summarizer-legacy-wrapper-removed`。只删有该名字且无标记的 own property，不会误删别的插件补丁。
+
+**验证**：新增 1 条单测（原型上放官方实现 + 实例上放旧 wrapper → 必须删掉并从官方重装）；
+全量 `node --test` 554 条全绿；live 宿主 `devkit_fast_restart` 热载后，压缩日志从 3 条
+`originalName: "patchedSummarize"` 变为「删除旧 wrapper 1 条 + `originalName: "summarize"` 1 条」。
+
 ## 1.45.4 — 2026-12-10
 
 ### 修复压缩无限嵌套：Cordis 代理让「按对象身份去重」永远失效，同一引擎被反复包 wrapper

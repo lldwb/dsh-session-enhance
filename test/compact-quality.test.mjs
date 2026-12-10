@@ -363,10 +363,6 @@ function makeAgent(sessionId) {
 
 test('1.45.4：Cordis 代理下重复 ensureSummarizer 只装一次，不再叠 wrapper（真实事故：125 层嵌套分块）', async () => {
   const { createCompactionDriver } = await import('../lib/compact/host.mjs');
-  const fs = await import('node:fs');
-  const os = await import('node:os');
-  const path = await import('node:path');
-
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-se-proxy-'));
   const journalPath = path.join(dir, 'compact-journal.jsonl');
 
@@ -421,11 +417,64 @@ test('1.45.4：Cordis 代理下重复 ensureSummarizer 只装一次，不再叠 
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('1.45.4：热载自愈——旧版无标记 wrapper 会被删掉，回落到官方实现重新安装', async () => {
+  const { createCompactionDriver } = await import('../lib/compact/host.mjs');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-se-heal-'));
+  const journalPath = path.join(dir, 'compact-journal.jsonl');
+
+  let officialCalls = 0;
+  const official = async () => {
+    officialCalls += 1;
+    return {
+      summary: [{ type: 'text', text: 'final summary' }],
+      rawOutput: [{ type: 'text', text: 'final summary' }],
+      llmStreamCall: true,
+      provider: 'test',
+      model: 'test-model',
+      maxTokens: 1024,
+    };
+  };
+  // 官方实现放在**原型**上（Cordis 的真实形态：wrapper 是实例 own property）。
+  const engine = Object.create({ summarize: official });
+  engine.config = { maxTokens: 1024 };
+  // 模拟旧版本（≤1.45.3）留在实例上的 wrapper：own property、名字是 patchedSummarize、无标记。
+  engine.summarize = async function patchedSummarize() {
+    return official();
+  };
+
+  const services = {
+    llm: {
+      async *stream() {
+        yield { type: 'text-delta', index: 0, text: '段摘要' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      },
+    },
+    tokenMeter: { measure: () => ({ totalTokens: 0 }), estimateMessage: () => 10 },
+    agentPresets: { serviceFor: (_agent, name) => (name === 'compaction' ? engine : services[name]) },
+    compaction: engine,
+  };
+  const ctx = {
+    get: (name) => services[name],
+    on: () => () => {},
+    effect: (factory) => { factory(); return () => {}; },
+    logger: { info() {}, warn() {}, debug() {} },
+  };
+
+  const agent = makeAgent('s-hot-reload-heal');
+  const driver = createCompactionDriver({ ctx, readAutoCompact: () => false, logger: ctx.logger, journalPath });
+  driver.ensureSummarizer(agent);
+
+  const removed = journalKinds(journalPath, 'summarizer-legacy-wrapper-removed');
+  const installs = journalKinds(journalPath, 'summarizer-patched');
+  assert.equal(removed.length, 1, '旧 wrapper 必须被识别并删除');
+  assert.equal(installs.length, 1, `修复后应只安装一次，实际 ${installs.length}`);
+  assert.equal(installs[0].originalName, 'official', '必须从官方实现重新安装，而不是又包一层');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('1.45.4：跨 wrapper 的深度护栏——摘要的摘要绝不再分块', async () => {
   const { createCompactionDriver } = await import('../lib/compact/host.mjs');
-  const fs = await import('node:fs');
-  const os = await import('node:os');
-  const path = await import('node:path');
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-se-depth-'));
   const journalPath = path.join(dir, 'compact-journal.jsonl');

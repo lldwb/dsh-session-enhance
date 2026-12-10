@@ -3,6 +3,37 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.45.2 — 2026-12-10
+
+### 修掉「宿主空闲时压缩重试静默挂死」
+
+`retryTransient` 的退避等待 `sleepWithSignal` 用了 `timer.unref()` —— 这个定时器不持有
+事件循环，宿主空闲时事件循环排空，Promise 永不 resolve，压缩卡在重试步骤。
+
+测试里表现为 `Promise resolution is still pending but the event loop has already resolved`，
+连带 11 条用例被 `cancelledByParent`。此前一直把它当成「基线问题」放过 —— 那是真缺陷。
+
+**修复**：去掉这处 `unref`。`unref` 只该用在「进程退出时丢掉也无妨」的后台轮询，
+不能用在「等它才能继续」的链路上。
+
+**验证**：全量 552 条 → 552 pass / 0 fail / **0 cancelled**（此前长期 541 pass / 11 cancelled）。
+
+## 1.45.1 — 2026-12-10
+
+### 修掉修复脚本自己造成的两份会话日志损坏
+
+两个会话报「历史加载失败：stored log is corrupt: complete frame contains a torn JSONL record」。
+**是我上次在宿主运行时执行修复脚本造成的。**
+
+- 报错文案的真实含义：官方 `consumeEventLine` 在 `decodeRow` 抛错时不推进 `committedBytes`，
+  `committedBytes !== inputBytes` 才抛这个文案 —— 真实含义是「有一行事件**解码失败**」，
+  本次帧结构、zstd、JSON 语法全部正常。
+- 根因 1（0b18153b）：seq 撞号。脚本用 `last.seq + 1`，宿主并发写入同 seq。
+- 根因 2（333917ef）：补写的 end 缺 `sourceCommandId`，v4 状态机拒绝。
+
+新增 `scripts/repair-compaction-event.mjs`（备份 → 原子替换 → 官方等价复验 → 不通过回滚），
+并给两个修复脚本加宿主存活硬拦截。全库 2747 份日志扫描仅这 2 份受影响，均已修复。
+
 ## 1.45.0 — 2026-12-10
 
 ### 压缩质量：减少无关内容保留与关键上下文丢失 + 修掉总摘要无限递归

@@ -50,6 +50,7 @@
  */
 
 import { closeSync, copyFileSync, existsSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { zstdCompressSync, zstdDecompressSync, constants } from 'node:zlib';
 
@@ -386,6 +387,26 @@ export function findSessionLogs(root) {
 }
 
 /**
+ * 宿主（DeepSeek Harness）是否正在运行。
+ *
+ * 与 `repair-compaction-lock.mjs` 同源的硬拦截：两个写者会撞 seq / 互相覆盖，
+ * 代价是整份会话日志加载失败（2026-12-10 真实事故）。
+ *
+ * @returns {boolean} true = 宿主进程存在。
+ */
+export function isHostRunning() {
+  if (process.platform !== 'win32') return false;
+  try {
+    const output = execFileSync('tasklist', ['/FI', 'IMAGENAME eq DeepSeek Harness.exe', '/NH'], {
+      encoding: 'utf8', windowsHide: true, timeout: 15_000,
+    });
+    return /DeepSeek Harness\.exe/i.test(output);
+  } catch {
+    return true; // 探测失败按「在跑」处理 —— 宁可拒绝。
+  }
+}
+
+/**
  * 命令行入口。
  *
  * @param {string[]} argv - 参数。
@@ -394,6 +415,7 @@ export function findSessionLogs(root) {
 function main(argv) {
   const args = argv.slice(2);
   const apply = args.includes('--apply');
+  const force = args.includes('--force');
   const home = args.find((arg) => arg.startsWith('--dsh-home='))?.slice('--dsh-home='.length)
     ?? 'C:/Users/32471/.dsh';
   const only = args.find((arg) => !arg.startsWith('--'));
@@ -405,6 +427,15 @@ function main(argv) {
 
   let targets = findSessionLogs(root);
   if (only) targets = targets.filter((file) => file.includes(only));
+
+  // 宿主在跑时拒绝写入：两个写者会撞 seq / 覆盖，代价是整份日志加载失败。
+  if (apply && !force && isHostRunning()) {
+    console.error('❌ 拒绝写入：检测到 DeepSeek Harness 正在运行。')
+    console.error('   宿主会并发 append，写入会导致 seq 撞号、日志损坏（真实事故：2026-12-10）。')
+    console.error('   请完全退出 DSH 后重跑；确实要冒险可加 --force（不推荐）。')
+    return 1
+  }
+
   console.log(`${apply ? '【写入模式】' : '【只读诊断】'} 扫描 ${targets.length} 份会话日志\n`);
 
   let bad = 0;

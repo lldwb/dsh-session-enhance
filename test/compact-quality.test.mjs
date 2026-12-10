@@ -473,6 +473,67 @@ test('1.45.4：热载自愈——旧版无标记 wrapper 会被删掉，回落�
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('1.45.6：HMR 后旧模块实例的 wrapper 链会被整体丢弃，从官方重装', async () => {
+  const { createCompactionDriver } = await import('../lib/compact/host.mjs');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-se-hmr-'));
+  const journalPath = path.join(dir, 'compact-journal.jsonl');
+
+  let officialCalls = 0;
+  const official = async () => {
+    officialCalls += 1;
+    return {
+      summary: [{ type: 'text', text: 'final summary' }],
+      rawOutput: [{ type: 'text', text: 'final summary' }],
+      llmStreamCall: true,
+      provider: 'test',
+      model: 'test-model',
+      maxTokens: 1024,
+    };
+  };
+  const engine = Object.create({ summarize: official });
+  engine.config = { maxTokens: 1024 };
+  // 模拟「上一个模块实例」装的补丁：有 MARK 标记，但实例令牌是别人的。
+  // 关键：它下面还埋着更旧的链（这里用闭包模拟「调用即进入另一层补丁」）。
+  const staleWrapper = async function patchedSummarize(input, ag, signal) {
+    return official(input, ag, signal);
+  };
+  staleWrapper[Symbol.for('dsh-session-enhance.chunked-summarizer')] = true;
+  staleWrapper[Symbol.for('dsh-session-enhance.chunked-summarizer-instance')] = { token: 'previous-module' };
+  engine.summarize = staleWrapper;
+
+  const services = {
+    llm: {
+      async *stream() {
+        yield { type: 'text-delta', index: 0, text: '段摘要' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      },
+    },
+    tokenMeter: { measure: () => ({ totalTokens: 0 }), estimateMessage: () => 10 },
+    agentPresets: { serviceFor: (_agent, name) => (name === 'compaction' ? engine : services[name]) },
+    compaction: engine,
+  };
+  const ctx = {
+    get: (name) => services[name],
+    on: () => () => {},
+    effect: (factory) => { factory(); return () => {}; },
+    logger: { info() {}, warn() {}, debug() {} },
+  };
+
+  const agent = makeAgent('s-hmr-rebase');
+  const driver = createCompactionDriver({ ctx, readAutoCompact: () => false, logger: ctx.logger, journalPath });
+  driver.ensureSummarizer(agent);
+  driver.ensureSummarizer(agent);
+
+  const removed = journalKinds(journalPath, 'summarizer-legacy-wrapper-removed');
+  const installs = journalKinds(journalPath, 'summarizer-patched');
+  assert.equal(removed.length, 1, '旧模块实例的 wrapper 必须被识别并删除');
+  assert.equal(removed[0].hadMarker, true, '要能区分「旧实例但带标记」这种情况');
+  assert.equal(installs.length, 1, `修复后应只安装一次，实际 ${installs.length}`);
+  assert.notEqual(installs[0].originalName, 'patchedSummarize', '不得再包在旧 wrapper 上');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('1.45.4：跨 wrapper 的深度护栏——摘要的摘要绝不再分块', async () => {
   const { createCompactionDriver } = await import('../lib/compact/host.mjs');
 

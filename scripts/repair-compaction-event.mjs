@@ -251,6 +251,16 @@ export function verifyLog(file) {
         }
       }
     }
+    // 1.45.3：官方 `restore.decodeRow` 要求 seq **逐条连续**，不只是"无重复"。
+    // 真实事故：按 seq 删除撞号事件时把宿主合法的那条一起删了 →
+    // `released v2 row 13386 has seq gap (expected 13386, got 13387)` → 日志仍损坏。
+    const seqs = events.map((event) => event?.seq).filter((seq) => typeof seq === 'number');
+    for (let index = 1; index < seqs.length; index += 1) {
+      if (seqs[index] !== seqs[index - 1] + 1) {
+        problems.push(`seq gap: ${seqs[index - 1]} → ${seqs[index]}`);
+        break;
+      }
+    }
     // 重复 seq 是致命问题：恢复器按 seq 建索引。
     const seqSeen = new Map();
     for (const event of events) {
@@ -295,16 +305,33 @@ export function repairLog(file, { apply }) {
     return { status: 'blocked', removed: [], problems: [...before.problems, '没有符合「脚本补写且缺 sourceCommandId」判据的事件'] };
   }
 
-  const drop = new Set(removable.map((violation) => violation.seq));
+  // 1.45.3：**按内容指纹删除，绝不按 seq 删除**。
+  //
+  // 事故现场（官方解码器实测）：撞号时同一个 seq 上有两条事件 ——
+  // 脚本补的非法 `compaction/end` + 宿主写的合法 `command/done`。
+  // 初版 `drop = Set(seq)` 把两条一起删了，结果 seq 从 13385 直接跳到 13387，
+  // 官方报 `released v2 row 13386 has seq gap (expected 13386, got 13387)` ——
+  // 日志**仍然损坏**。必须只删非法的那一条，保留宿主的事件。
+  /** @param {any} event */
+  const isInjected = (event) => {
+    if (event?.type !== 'compaction/end') return false;
+    const data = event.data ?? {};
+    return typeof data.error === 'string'
+      && data.error.startsWith('stale compaction lock repaired by dsh-session-enhance');
+  };
+  const dropEvents = removable.filter((item) => isInjected(item.event));
+  if (dropEvents.length === 0) {
+    return { status: 'blocked', removed: [], problems: ['按指纹匹配不到可删除的事件'] };
+  }
   const referenced = referencedSeqs(events);
-  for (const seq of drop) {
-    if (referenced.has(seq)) {
-      return { status: 'blocked', removed: [], problems: [`seq ${seq} 被 sourceEventSeqs 引用，拒绝删除`] };
+  for (const item of dropEvents) {
+    if (referenced.has(item.seq)) {
+      return { status: 'blocked', removed: [], problems: [`seq ${item.seq} 被 sourceEventSeqs 引用，拒绝删除`] };
     }
   }
 
   if (!apply) {
-    return { status: 'would-fix', removed: [...drop], problems: before.problems };
+    return { status: 'would-fix', removed: dropEvents.map((item) => item.seq), problems: before.problems };
   }
 
   // 只重写「含被删事件」的帧，其余帧保持原样 —— 改动面最小。
@@ -325,7 +352,8 @@ export function repairLog(file, { apply }) {
         kept.push(line);
         continue;
       }
-      if (drop.has(event.seq)) {
+      // 按指纹删除：保留同一 seq 上宿主写的合法事件（如 command/done）。
+      if (isInjected(event)) {
         removedCount += 1;
         continue;
       }
@@ -333,6 +361,29 @@ export function repairLog(file, { apply }) {
     }
     if (kept.length === 0) continue; // 整帧都被删掉就丢弃该帧
     rebuilt.push(zstdCompressSync(Buffer.from(`${kept.join('\n')}\n`, 'utf8'), CHECKSUM_OPTIONS));
+  }
+
+  // 删除后必须保持 seq 连续 —— 官方 `restore.decodeRow` 会逐条检查
+  // `released v2 row N has seq gap (expected N, got M)`。
+  const rebuiltEvents = [];
+  for (const buf of rebuilt) {
+    for (const line of zstdDecompressSync(buf).toString('utf8').split('\n')) {
+      if (!line.trim()) continue;
+      try { rebuiltEvents.push(JSON.parse(line)); } catch { /* 已验证过，不会发生 */ }
+    }
+  }
+  for (let index = 1; index < rebuiltEvents.length; index += 1) {
+    const prev = rebuiltEvents[index - 1];
+    const curr = rebuiltEvents[index];
+    if (typeof prev?.seq === 'number' && typeof curr?.seq === 'number' && curr.seq !== prev.seq + 1) {
+      copyFileSync(backup, file); // 先回滚（备份已在上面写好）
+      return {
+        status: 'rolled-back',
+        removed: dropEvents.map((item) => item.seq),
+        problems: [`删除造成 seq 缺口：${prev.seq} → ${curr.seq}（原始日志可能有缺口，需人工判断）`],
+        backup,
+      };
+    }
   }
 
   const next = Buffer.concat(rebuilt);
@@ -349,9 +400,9 @@ export function repairLog(file, { apply }) {
   if (!after.ok) {
     // 复验不通过就回滚，绝不留下半修好的日志。
     copyFileSync(backup, file);
-    return { status: 'rolled-back', removed: [...drop], problems: after.problems, backup };
+    return { status: 'rolled-back', removed: dropEvents.map((item) => item.seq), problems: after.problems, backup };
   }
-  return { status: 'fixed', removed: [...drop], problems: [], backup };
+  return { status: 'fixed', removed: dropEvents.map((item) => item.seq), problems: [], backup };
 }
 
 /**

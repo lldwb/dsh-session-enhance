@@ -3,6 +3,27 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.45.3 — 2026-12-10
+
+### 修复 1.45.1 的错误修法：按 seq 删撞号事件会留下 seq 缺口
+
+1.45.1 删掉了脚本补写的非法 `compaction/end`，但**按 seq 删除**——撞号时同一个 seq 上
+还有宿主写的合法事件（`command/done` / `agent/inbox/spliced`），被一起删掉了。结果官方
+`restore.decodeRow` 报：
+
+```
+released v2 row 13386 has seq gap (expected 13386, got 13387)
+```
+
+日志**仍然损坏**。1.45.1 的复刻校验器只查"无重复 seq"，没查"seq 连续"，所以误判为通过。
+
+**修法**：改为按**内容指纹**（error 文案 + type + compactionId）精确删除，只删脚本造的那一条，
+保留宿主事件；校验增加 seq 连续性。从备份恢复后重修了两份会话。
+
+**验证**：这次用**官方真实解码器**（Electron 加载 asar 内
+`dsh-session-persistence-jsonl` 的 `decodeCurrentGeneration`）——两份会话均解码通过
+（13393 / 1328 events）。全量 552 → 552 pass / 0 fail / 0 cancelled。
+
 ## 1.45.2 — 2026-12-10
 
 ### 修掉「宿主空闲时压缩重试静默挂死」

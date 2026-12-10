@@ -24,6 +24,7 @@
  */
 
 import { appendFileSync, copyFileSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
@@ -92,13 +93,29 @@ function resolveLogFile(arg, home) {
 /**
  * 构造补写的 `compaction/end` 事件。
  *
+ * ## 两个必须守住的约束（1.45.1 修复，事故现场见下）
+ *
+ * 1. **`seq` 必须取「已出现过的最大 seq + 1」，不能取「最后一条的 seq + 1」。**
+ *    日志里的 seq 并不连续（跳号是常态），原先用 `last.seq + 1` 会和宿主并发写入的
+ *    事件撞号 —— 现场（会话 `0b18153b`）：脚本补的 `compaction/end` 与宿主的
+ *    `agent/inbox/spliced` 同为 seq 1327，恢复器按 seq 建索引时判日志损坏，
+ *    用户看到「历史加载失败：complete frame contains a torn JSONL record」。
+ *
+ * 2. **必须原样带上 `compaction/start` 的 `sourceCommandId`。**
+ *    v4 格式的状态机（`dsh-session-format-v3-to-v4`）要求 end 同时匹配
+ *    `compactionId` 与 `sourceCommandId`，缺了就抛 `has no matching compaction/start`
+ *    —— 现场（会话 `333917ef`）：补的 end 缺该字段，整份日志加载失败。
+ *
  * @param {any[]} events - 现有事件。
  * @param {{ startSeq: number | null }} lock - 锁状态。
  * @returns {any} 新事件。
  */
 function buildRepairEvent(events, lock) {
-  const last = events[events.length - 1]
-  const nextSeq = typeof last?.seq === 'number' ? last.seq + 1 : events.length
+  let maxSeq = -1;
+  for (const event of events) {
+    if (typeof event?.seq === 'number' && event.seq > maxSeq) maxSeq = event.seq;
+  }
+  const nextSeq = maxSeq + 1;
   const startSeq = lock.startSeq
   const startEvent = startSeq === null ? undefined : events.find((event) => event?.seq === startSeq)
   const compactionId = typeof startEvent?.data?.compactionId === 'string'
@@ -110,9 +127,37 @@ function buildRepairEvent(events, lock) {
     time: Date.now(),
     data: {
       compactionId,
+      // 原样继承 start 的 command 字段：手动压缩时它是 undefined，此时也不要凭空造一个
+      // （状态机比的是 `this.compaction.command !== data["sourceCommandId"]`，
+      //   两边都是 undefined 才相等）。
+      sourceCommandId: startEvent?.data?.sourceCommandId,
       turn: startEvent?.data?.turn ?? null,
       error: REPAIR_ERROR,
     },
+  }
+}
+
+/**
+ * 宿主（DeepSeek Harness）是否正在运行。
+ *
+ * 1.45.1：原先「宿主在跑时不要用」只是文档告诫，**没有代码强制** —— 2026-12-10
+ * 就是因为在宿主运行时执行，导致补写的事件与宿主并发写入撞 seq，两份会话日志
+ * 直接加载失败（`complete frame contains a torn JSONL record`）。这里补上硬拦截。
+ *
+ * @returns {boolean} true = 宿主进程存在。
+ */
+export function isHostRunning() {
+  if (process.platform !== 'win32') return false;
+  try {
+    const output = execFileSync('tasklist', ['/FI', 'IMAGENAME eq DeepSeek Harness.exe', '/NH'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15_000,
+    });
+    return /DeepSeek Harness\.exe/i.test(output);
+  } catch {
+    // 探测本身失败时按「在跑」处理 —— 宁可拒绝，也不要在不确定时去写。
+    return true;
   }
 }
 
@@ -124,8 +169,10 @@ function buildRepairEvent(events, lock) {
  */
 export function main(argv = process.argv.slice(2)) {
   const apply = argv.includes('--apply')
+  const force = argv.includes('--force')
   const args = argv.filter((value, index) => {
     if (value === '--apply') return false
+    if (value === '--force') return false
     if (value === '--dsh-home') return false
     if (argv[index - 1] === '--dsh-home') return false
     return true
@@ -154,6 +201,15 @@ export function main(argv = process.argv.slice(2)) {
   if (!apply) {
     console.log('   （dry-run：未写入。确认无误后加 --apply；写入前会自动备份，写入后复核）')
     return 0
+  }
+
+  // 1.45.1：宿主在跑时**拒绝写入**。两个写者会互相覆盖 / 撞 seq，
+  // 事故代价是整份会话日志加载失败（比「压缩锁没修」严重得多）。
+  if (!force && isHostRunning()) {
+    console.error('❌ 拒绝写入：检测到 DeepSeek Harness 正在运行。')
+    console.error('   宿主会并发 append，写入会导致 seq 撞号、日志损坏（真实事故：2026-12-10）。')
+    console.error('   请完全退出 DSH 后重跑；确实要冒险可加 --force（不推荐）。')
+    return 1
   }
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')

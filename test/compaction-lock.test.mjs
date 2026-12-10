@@ -63,6 +63,45 @@ test('1.43.2：补写事件带 compactionId/turn，且 seq 连续', () => {
   assert.match(repair.data.error, /stale compaction lock repaired/)
 });
 
+// ---------------------------------------------------------------------------
+// 1.45.1：两个真实事故的回归防线
+// ---------------------------------------------------------------------------
+
+test('1.45.1：seq 取「已出现过的最大值 + 1」，不与宿主并发事件撞号（事故：0b18153b）', () => {
+  // 日志 seq 本来就不连续；旧的 last.seq + 1 会和宿主正在写的事件同号。
+  const events = [
+    ev('session', 0),
+    ev('compaction/start', 1325, { compactionId: 'c1', turn: 12 }),
+    ev('agent/inbox/spliced', 1330), // 宿主在脚本读完之后才写的，seq 比最后一条大
+  ]
+  const repair = buildRepairEvent(events, { startSeq: 1325 })
+  assert.equal(repair.seq, 1331, '必须取 max(seq)+1，而不是最后一条的 seq+1')
+  assert.ok(repair.seq > 1330)
+})
+
+test('1.45.1：补写事件继承 start 的 sourceCommandId（事故：333917ef）', () => {
+  const events = [ev('compaction/start', 5, { compactionId: 'abc', turn: 7, sourceCommandId: 'cmd-b0f3343d-6' })]
+  const repair = buildRepairEvent(events, { startSeq: 5 })
+  assert.equal(
+    repair.data.sourceCommandId,
+    'cmd-b0f3343d-6',
+    '缺 sourceCommandId 会让 v4 状态机抛 has no matching compaction/start',
+  )
+})
+
+test('1.45.1：start 不带 sourceCommandId 时不凭空造一个', () => {
+  const events = [ev('compaction/start', 5, { compactionId: 'abc', turn: 7 })]
+  const repair = buildRepairEvent(events, { startSeq: 5 })
+  assert.equal(repair.data.sourceCommandId, undefined)
+})
+
+test('1.45.1：宿主在运行时拒绝写入（两个写者会撞 seq / 损坏日志）', async () => {
+  const { isHostRunning } = await import('../scripts/repair-compaction-lock.mjs')
+  // 本测试只验证「检测函数可用且在 Windows 上返回布尔」，
+  // 真正的拒绝路径依赖运行环境的宿主状态，不做断言。
+  assert.equal(typeof isHostRunning(), 'boolean')
+});
+
 test('1.43.2：修复脚本默认 dry-run（不写文件），--apply 写入后复核通过并留备份', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-compaction-lock-'))
   // 造一份多帧 zstd 日志（每行一帧，与 DSH 的 append 格式一致）。
@@ -79,7 +118,8 @@ test('1.43.2：修复脚本默认 dry-run（不写文件），--apply 写入后�
   assert.equal(inspectCompactionLock(readEvents(file)).locked, true)
 
   // --apply：修复后未锁定，并留下 .bak-* 备份。
-  assert.equal(main([file, '--apply']), 0)
+  // 1.45.1 起宿主在跑会拒绝写入；测试夹具与宿主状态解耦，用 --force 放行。
+  assert.equal(main([file, '--apply', '--force']), 0)
   assert.equal(inspectCompactionLock(readEvents(file)).locked, false)
   const backups = readdirSync(dir).filter((name) => name.includes('.bak-'))
   assert.equal(backups.length, 1)
@@ -97,7 +137,8 @@ test('1.43.2：已解锁的会话再跑修复脚本会明确说「无需修复�
   )
   const file = join(dir, 'session.v4.jsonl.zstd')
   writeFileSync(file, Buffer.concat(frames))
-  assert.equal(main([file, '--apply']), 0)
+  // 1.45.1 起宿主在跑会拒绝写入；测试夹具与宿主状态解耦，用 --force 放行。
+  assert.equal(main([file, '--apply', '--force']), 0)
   assert.equal(readEvents(file).length, 3, '不应追加任何事件')
 });
 

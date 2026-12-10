@@ -3,6 +3,47 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.44.0 — 2026-12-10
+
+### 新能力：模型请求的两道流式超时（设置页「超时配置」）
+
+**背景**：用户在处理 `session-3d5ff59d` 时贴出界面上的「重试延迟 546 毫秒 / 失败原因：pi-ai
+stream idle timeout after 300000ms」，并追问这个超时在哪里配置。排查结论：
+
+1. 超时来自 `@deepseek-ai/dsh-llm-pi-ai` 的 `streamIdleTimeoutMs`（本机 profile 给 `sub2api`
+   路由显式写了 `300000`，恰好等于默认值 5 分钟）；它是**按 provider 配置**的，插件改不了；
+2. 该路由 `retryPolicy: mode always`，所以每次超时后官方 `llm-retry` 立刻重试，而重试仍会
+   等满 5 分钟——该会话日志里共 6 次 `llm/retry`（turn 12/40/41），累计空等约 30 分钟；
+3. pi-ai 只有「流中静默」一种形态：首 token 之前的长等待与流中卡住共用同一个 5 分钟。
+
+**改动**：
+
+1. `lib/llm/timeouts.mjs`：新增两道可配置的流式超时——
+   - `streamFirstByteTimeoutMs`（默认 `60000`，范围 1–120 秒）：请求开始 → 第一个 chunk；
+   - `streamIdleTimeoutMs`（默认 `120000`，范围 60–600 秒，`0` = 关闭）：chunk 之间的最大间隔。
+   两者都在**适配器边界**（`llm.adapterStream`）注入独立 `AbortSignal` 并包一层 race：超时后
+   abort 自己的 controller（适配器内部 `AbortSignal.any` 会真正取消 HTTP），再交回一条
+   `TIMEOUT` 终局失败；**是否重试仍由官方 `llm-retry` 按 `retryPolicy` 决定**，插件不抢这层。
+   `adapterStream` 不存在（未来版本改名）时降级为 `llm/stream` 事件监听（能快速失败、不能
+   提前取消），启动日志以 `timeoutMode=adapter|event|none` 标明实际通道。
+2. **为什么不放在 `llm/stream` 事件里换 signal**：Cordis waterfall 的 `next()` 不接受参数，
+   监听器无法把 signal 交给适配器；而在事件层复制 options 会丢掉 `markAgentLoopRequest` 的
+   进程内标记，`dsh-session-title` 依赖它判断主请求，标题生成会失效。放在 `adapterStream`
+   （waterfall 之后、适配器之前）既保留事件语义，又能真正取消请求。
+3. `Config` 增加两个 volatile 字段；`index.js` 在 compaction driver 之前安装（压缩摘要请求
+   同样受约束），ready 日志带上 `timeoutMode`。
+4. 设置页：自绘卡片在「自动压缩」下方新增「超时配置」区块，两个数值字段按**秒**显示、按
+   **毫秒**写回（`streamFirstByteTimeoutMs` / `streamIdleTimeoutMs`），带官方
+   `SettingsValueField` 的「已覆盖 / 恢复默认 / 非法值」行为；中英文案与范围提示齐全。
+5. 根因侧建议（写在 README）：`sub2api` 路由的 `streamIdleTimeoutMs: 300000` 与
+   `retryPolicy.mode: always` 是问题放大器——超时后可考虑把路由值调大，或把 `always` 改成
+   `normal` 以避免无限重试。
+
+**验证**：`node --test` 全绿（新增 `test/stream-timeouts.test.mjs` 18 条：默认值/区间归一、
+首字节与静默超时、`0` 关闭、下游报错透传、`fuseSignal` 双向 abort、`adapterStream` 安装/
+幂等/restore、事件降级、client 字段「毫秒存储 / 秒显示」换算、设置卡片渲染出「超时配置」区块、
+以及「不引入非流式字段」的静态门禁）；真实 Loader 沙箱回归见提交信息。
+
 ## 1.43.2 — 2026-12-09
 
 ### 可诊断性：区分「会话级压缩锁」与普通 busy + 提供只读检测与修复脚本

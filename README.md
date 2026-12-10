@@ -1,6 +1,6 @@
 # 会话增强 · dsh-session-enhance
 
-**一个插件包，五个可单独启停的组件**，补齐 DSH 里「会话」这一层的能力：按 ID 查看任意会话与它的整棵子代理树、对长会话做概览 / 检索 / 定点精读、把会话分享成免登录只读链接、用户主动停止的一轮可以重试、在右侧栏开一个临时只读的「侧边提问」会话、以及按 DeepSeek 官方空闲 / 高峰时段自动暂停与恢复的「谷峰插件」。第一个组件还带**分级上下文压缩**（自动 / 手动，设置页可开关）。
+**一个插件包，五个可单独启停的组件**，补齐 DSH 里「会话」这一层的能力：按 ID 查看任意会话与它的整棵子代理树、对长会话做概览 / 检索 / 定点精读、把会话分享成免登录只读链接、用户主动停止的一轮可以重试、在右侧栏开一个临时只读的「侧边提问」会话、以及按 DeepSeek 官方空闲 / 高峰时段自动暂停与恢复的「谷峰插件」。第一个组件还带**分级上下文压缩**（自动 / 手动，设置页可开关）与**模型请求的两道流式超时**（首字节 / 静默，设置页「超时配置」）。
 
 给谁用：在 DSH（DeepSeek Harness）里跑长任务、需要复盘历史会话、需要把会话发给别人看、或想让会话只在空闲时段跑的人。
 
@@ -18,7 +18,7 @@
 
 | 组件（界面显示名） | Loader 行 id | Loader name | 提供什么 |
 |---|---|---|---|
-| 会话增强 | `dsh-session-enhance` | `dsh-session-enhance` | 标题栏「复制会话 ID」按钮；五个查询工具（`session_overview` / `session_grep` / `session_read` / `session_lookup` / `session_resume_subagents`）；官方「上下文已用」面板里的分级压缩动作 + 分级自动压缩；**浏览器半（全部界面）都挂在这一行** |
+| 会话增强 | `dsh-session-enhance` | `dsh-session-enhance` | 标题栏「复制会话 ID」按钮；五个查询工具（`session_overview` / `session_grep` / `session_read` / `session_lookup` / `session_resume_subagents`）；官方「上下文已用」面板里的分级压缩动作 + 分级自动压缩；模型请求的两道流式超时（设置页「超时配置」）；**浏览器半（全部界面）都挂在这一行** |
 | 会话分享 | `dsh-session-enhance-share` | `dsh-session-enhance/share` | 标题栏分享按钮 + 工具 `session_share` + 免登录只读页 `/share/<token>` + RPC `/dsh-session-enhance` |
 | 中断重试 | `dsh-session-enhance-retry` | `dsh-session-enhance/retry` | 用户主动停止后 composer 右侧的「重试」按钮 + RPC `/dsh-session-enhance-retry`（pending / retry / diag） |
 | 侧边提问 | `dsh-session-enhance-sideask` | `dsh-session-enhance/sideask` | 右侧栏标签（页面型 + guide 卡片）、标题栏入口、选中文字后的「引用文本 / 侧边提问」合并弹层 + RPC `/dsh-session-enhance-sideask`（probe / create / setPreset / restore / forget） |
@@ -390,6 +390,31 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 - **极端会话仍可能失败**：系统提示词 + 工具 schema 本身就超过窗口、或整段内容无法再切分时，分块也救不了——此时按原样报错，不写半截摘要。
 - **不改变提供方的重试策略**：若某个 provider 配了 `retryPolicy: { mode: always }`，确定性失败（含超限）在压缩失败后仍会被它反复重试。本插件只能在压缩成功时抢先返回重试；要避免空转，应把该 provider 的策略改为 `normal`，或不要在 `always` 模式下长时间挂着失败轮次。
 
+## 模型请求超时（流式首字节 / 静默）
+
+给会话里的**模型请求**加两道比 provider 默认更短、可热更新的流式超时。设置入口：「设置 → 插件 → 已安装 → 会话增强 → 超时配置」。
+
+| 字段（设置页显示） | 配置键（毫秒） | 默认 | 范围 | 含义 |
+|---|---|---|---|---|
+| 流式首字节超时 | `streamFirstByteTimeoutMs` | 60 秒（`60000`） | 1–120 秒 | 请求开始 → 收到第一个数据块的最长等待 |
+| 流式静默超时 | `streamIdleTimeoutMs` | 120 秒（`120000`） | 60–600 秒；`0` = 关闭 | 两个数据块之间的最大间隔（防中途卡住） |
+
+**为什么需要**：DSH 的 pi-ai 适配器自带一个 `streamIdleTimeoutMs`（默认 5 分钟，按 provider 配置），但它只有「流中静默」一种形态、且插件改不了；首 token 之前的长等待与流中卡住只能一起等同一个 5 分钟。本插件在适配器边界补两道更短的闸，让上游长时间无响应时更快失败、把控制权交回官方重试。
+
+**超时之后会发生什么**：
+
+1. **只中止本次请求**：abort 插件自己的 `AbortSignal`，适配器内部的 `AbortSignal.any` 会真正取消底层 HTTP；
+2. 交回一条 `TIMEOUT` 失败（与适配器失败同形状：`finish.reason.kind = 'error'`，`failure.code = 'TIMEOUT'`）；
+3. **本插件不自己重试**：是否重试、重试几次仍由官方 `llm-retry` 按该 provider 的 `retryPolicy` 决定（`mode: always` 仍会无限重试）。
+
+**覆盖范围**：所有走 `ctx.llm.stream()` 的调用——普通回合、压缩摘要、标题生成等；不区分 provider。用户主动停止与宿主重启走的是调用方自己的 abort，不受这两道闸影响。
+
+**实现方式**：优先在 `llm.adapterStream`（waterfall 之后、适配器之前的唯一收口）替换 `signal` 并包一层超时——这样 `llm/stream` 事件监听器仍看到原始请求对象（`dsh-session-title` 依赖 `isAgentLoopRequest(options)` 判断主请求，不能在事件层复制）；该方法不存在（未来版本改名）时降级为 `llm/stream` 事件监听，仍能快速失败，但底层请求要等适配器自己的 5 分钟 watchdog 才断。启动日志里的 `timeoutMode=adapter|event|none` 就是当前实际生效的通道。
+
+**生效方式**：两个字段都是 volatile，设置页保存后**下一次请求**立即生效，不需要重启；Host 半升级本身仍需重启应用（见上文「生效方式」）。
+
+**边界**：这两道闸不改变总时长上限——一个**持续**吐块的慢请求不会因为总时长而失败（静默闸只在「块与块之间」计时）。若上游只是慢、不是卡死，把值调大即可；若上游确实无响应，调小能更快失败并交给官方重试。
+
 ## 谷峰插件
 
 把会话**只在 DeepSeek 空闲时段跑**：高峰时段暂停这个会话的模型调用，此时发出的消息留在**官方队列**里，空闲时段到了自动释放并续跑。开关在**会话标题栏右上角**，每个会话一份。
@@ -450,6 +475,10 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 | `autoCompact` | `false` | 分级自动压缩总开关（volatile，保存后热更新） |
 | `pruneRatio` | `0.6` | L1 微压缩阈值（占有效窗口） |
 | `compactRatio` | `0.8` | L2 深度压缩阈值 |
+| `streamFirstByteTimeoutMs` | `60000` | 流式首字节超时（毫秒）：请求开始 → 第一个数据块的最长等待，界面按秒显示，范围 1–120 秒（volatile） |
+| `streamIdleTimeoutMs` | `120000` | 流式静默超时（毫秒）：两个数据块之间的最大间隔，界面按秒显示，范围 60–600 秒，`0` = 关闭（volatile） |
+
+设置页的「超时配置」区块按**秒**显示、按毫秒写入这两项；profile 补丁里直接写毫秒即可。
 
 ### 「谷峰插件」行（设置 → 插件 → 会话增强 → 包含的组件 → 谷峰插件）
 

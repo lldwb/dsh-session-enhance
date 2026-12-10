@@ -194,10 +194,21 @@ window.__ModuleLoader__.load({
 
       // 设置页：自动压缩
       'settings.title': 'Session Enhance',
-      'settings.summary': 'Tiered context compaction and the auto-compaction toggle.',
+      'settings.summary': 'Tiered context compaction, the auto-compaction toggle, and model-request timeouts.',
       'settings.autoCompact': 'Auto compaction',
       'settings.autoCompactHint':
         'When on, before every model request: at 60% of the effective context window, oversized tool results are pruned in one batch (no model call); at 80%, older history is pruned and summarized in one transaction, so the prefix cache breaks only once. When off, only manual compaction runs.',
+      'settings.timeoutsTitle': 'Timeout configuration',
+      'settings.firstByteTimeout': 'Streaming first-byte timeout',
+      'settings.firstByteTimeoutHint':
+        'Maximum wait for the first data block; 1–120 seconds, default 60 seconds',
+      'settings.firstByteTimeoutInvalid': 'Enter a whole number from 1 to 120 (seconds)',
+      'settings.firstByteHelpLabel': 'Streaming first-byte timeout help',
+      'settings.idleTimeout': 'Streaming idle timeout',
+      'settings.idleTimeoutHint':
+        'Maximum gap between data blocks; 60–600 seconds, 0 disables (prevents mid-stream hangs)',
+      'settings.idleTimeoutInvalid': 'Enter 0 or a whole number from 60 to 600 (seconds)',
+      'settings.idleHelpLabel': 'Streaming idle timeout help',
       'settings.overridden': 'overridden',
       'settings.reset': 'Reset',
       'settings.readOnly': 'Settings are read-only in this deployment.',
@@ -316,10 +327,19 @@ window.__ModuleLoader__.load({
 
       // 设置页：自动压缩
       'settings.title': '会话增强',
-      'settings.summary': '分级上下文压缩与自动压缩开关。',
+      'settings.summary': '分级上下文压缩、自动压缩开关与模型请求超时。',
       'settings.autoCompact': '自动压缩',
       'settings.autoCompactHint':
         '开启后，每次模型请求前：有效上下文窗口用到 60% 时，把所有超大工具输出一次性批量清理（不调用模型）；用到 80% 时，先清理再摘要较早历史，两者在同一个事务里完成，只断一次前缀缓存。关闭时只保留手动压缩。',
+      'settings.timeoutsTitle': '超时配置',
+      'settings.firstByteTimeout': '流式首字节超时',
+      'settings.firstByteTimeoutHint': '等待首个数据块的最大时间，范围 1-120 秒，默认 60 秒',
+      'settings.firstByteTimeoutInvalid': '请输入 1-120 的整数（秒）',
+      'settings.firstByteHelpLabel': '流式首字节超时说明',
+      'settings.idleTimeout': '流式静默超时',
+      'settings.idleTimeoutHint': '数据块之间的最大间隔，范围 60-600 秒，填 0 禁用（防止中途卡住）',
+      'settings.idleTimeoutInvalid': '请输入 0 或 60-600 的整数（秒）',
+      'settings.idleHelpLabel': '流式静默超时说明',
       'settings.overridden': '已覆盖',
       'settings.reset': '恢复默认',
       'settings.readOnly': '本部署的设置为只读。',
@@ -368,6 +388,16 @@ window.__ModuleLoader__.load({
 
     /** 自动压缩开关的配置字段名（与 Host 半 `Config` 一致）。 */
     const AUTO_COMPACT_FIELD = 'autoCompact';
+
+    /**
+     * 「超时配置」区块的两个字段名（与 Host 半 `Config` 一致）。
+     *
+     * 配置里存的是**毫秒**（与 DSH 其它 `*TimeoutMs` 一致，也便于 profile 补丁书写）；
+     * 界面按**秒**显示与校验（用户看到的 60 / 120 就是秒）。换算只在
+     * {@link settingsTimeoutField} 的 `format` / `parse` 两处发生。
+     */
+    const STREAM_FIRST_BYTE_FIELD = 'streamFirstByteTimeoutMs';
+    const STREAM_IDLE_FIELD = 'streamIdleTimeoutMs';
 
     /**
      * 槽位名：会话标题栏右侧那组小按钮（「⋯」也在里面）。
@@ -3063,6 +3093,41 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 「毫秒存储、秒显示」的超时字段规格。
+     *
+     * `SettingsFormModel` 的 `format` 拿到的是该字段的**生效值**（毫秒），`parse`
+     * 返回的写回值也必须是毫秒 —— 所以只在两处做换算，配置与 profile 补丁里始终是
+     * `*TimeoutMs`（与 DSH 其它超时字段同形），界面始终是秒。
+     *
+     * 非法输入（空、非整数、越界）返回 `undefined`，`SettingsFormModel` 会把它标成
+     * `invalid` 并阻止保存（与官方 subagent 的数值字段同一套路）。
+     *
+     * @param {string} field - 配置字段名（Host 半 `Config` 的键）。
+     * @param {number} minSeconds - 允许的最小秒数（含）。
+     * @param {number} maxSeconds - 允许的最大秒数（含）。
+     * @param {boolean} allowZero - 是否接受 0（0 = 关闭该道闸）。
+     * @returns {{ field: string, format: (value: unknown) => string, parse: (text: string) => { kind: 'set', value: number } | undefined }} 字段规格。
+     */
+    function settingsTimeoutField(field, minSeconds, maxSeconds, allowZero) {
+      return {
+        field,
+        format: (value) => {
+          const ms = typeof value === 'number' ? value : Number(value);
+          return Number.isFinite(ms) ? String(Math.round(ms / 1000)) : '';
+        },
+        parse: (text) => {
+          const trimmed = String(text === undefined || text === null ? '' : text).trim();
+          if (!/^-?\d+$/.test(trimmed)) return undefined;
+          const seconds = Number(trimmed);
+          if (!Number.isSafeInteger(seconds)) return undefined;
+          if (allowZero && seconds === 0) return { kind: 'set', value: 0 };
+          if (seconds < minSeconds || seconds > maxSeconds) return undefined;
+          return { kind: 'set', value: seconds * 1000 };
+        }
+      };
+    }
+
+    /**
      * 开关行：标签 + 已覆盖标记 + Switch + 提示。
      *
      * @param {any} props - 属性。
@@ -3136,6 +3201,91 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 设置卡片里的「超时配置」区块：两道流式超时（首字节 / 静默）。
+     *
+     * 布局照官方数值字段卡片：区块标题一行，下面两列并排（窄屏自动成一列由
+     * `minmax(0, 1fr)` + 容器宽度自然折行——这里不引入媒体查询，设置页容器本身
+     * 有最小宽度）。
+     *
+     * @param {any} props - 属性。
+     * @returns {any} 元素。
+     */
+    function TimeoutConfiguration(props) {
+      const { t, state } = props;
+      const disabled = !state.writable || state.saving;
+      return jsxs('div', {
+        'data-settings-section': 'timeouts',
+        style: { display: 'flex', flexDirection: 'column', gap: '12px' },
+        children: [
+          jsx('div', {
+            style: { fontSize: '13px', fontWeight: 600 },
+            children: t('settings.timeoutsTitle')
+          }),
+          jsxs('div', {
+            style: {
+              display: 'grid',
+              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+              gap: '16px',
+              alignItems: 'start'
+            },
+            children: [
+              jsxs('div', {
+                style: { display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 },
+                children: [
+                  jsx(P.SettingsValueField, {
+                    id: 'plugin-config-session-enhance-stream-first-byte',
+                    label: t('settings.firstByteTimeout'),
+                    help: {
+                      label: t('settings.firstByteHelpLabel'),
+                      content: jsx('p', { style: { margin: 0 }, children: t('settings.firstByteTimeoutHint') })
+                    },
+                    overriddenLabel: t('settings.overridden'),
+                    resetLabel: t('settings.reset'),
+                    invalidLabel: t('settings.firstByteTimeoutInvalid'),
+                    numeric: true,
+                    disabled,
+                    ...state.firstByteTimeout,
+                    onEdit: (text) => props.edit(STREAM_FIRST_BYTE_FIELD, text),
+                    onReset: () => props.resetField(STREAM_FIRST_BYTE_FIELD)
+                  }),
+                  jsx('p', {
+                    style: { margin: 0, fontSize: '12px', opacity: 0.6, lineHeight: 1.5 },
+                    children: t('settings.firstByteTimeoutHint')
+                  })
+                ]
+              }),
+              jsxs('div', {
+                style: { display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 },
+                children: [
+                  jsx(P.SettingsValueField, {
+                    id: 'plugin-config-session-enhance-stream-idle',
+                    label: t('settings.idleTimeout'),
+                    help: {
+                      label: t('settings.idleHelpLabel'),
+                      content: jsx('p', { style: { margin: 0 }, children: t('settings.idleTimeoutHint') })
+                    },
+                    overriddenLabel: t('settings.overridden'),
+                    resetLabel: t('settings.reset'),
+                    invalidLabel: t('settings.idleTimeoutInvalid'),
+                    numeric: true,
+                    disabled,
+                    ...state.idleTimeout,
+                    onEdit: (text) => props.edit(STREAM_IDLE_FIELD, text),
+                    onReset: () => props.resetField(STREAM_IDLE_FIELD)
+                  }),
+                  jsx('p', {
+                    style: { margin: 0, fontSize: '12px', opacity: 0.6, lineHeight: 1.5 },
+                    children: t('settings.idleTimeoutHint')
+                  })
+                ]
+              })
+            ]
+          })
+        ]
+      });
+    }
+
+    /**
      * 设置卡片：`summary` 视图返回一句话说明，`page` 视图渲染表单。
      *
      * @param {any} props - 槽位注入的 props。
@@ -3156,16 +3306,27 @@ window.__ModuleLoader__.load({
         state,
         onSave: props.save,
         onDiscard: props.discard,
-        children: jsx(AutoCompactToggleRow, {
-          id: 'plugin-config-session-enhance-autocompact',
-          t,
-          label: t('settings.autoCompact'),
-          hint: t('settings.autoCompactHint'),
-          checked: state.autoCompact.text !== 'false',
-          overridden: state.autoCompact.overridden,
-          disabled: !state.writable,
-          onEdit: (next) => props.edit(AUTO_COMPACT_FIELD, next ? 'true' : 'false'),
-          onReset: () => props.resetField(AUTO_COMPACT_FIELD)
+        children: jsxs('div', {
+          style: { display: 'flex', flexDirection: 'column', gap: '20px' },
+          children: [
+            jsx(AutoCompactToggleRow, {
+              id: 'plugin-config-session-enhance-autocompact',
+              t,
+              label: t('settings.autoCompact'),
+              hint: t('settings.autoCompactHint'),
+              checked: state.autoCompact.text !== 'false',
+              overridden: state.autoCompact.overridden,
+              disabled: !state.writable,
+              onEdit: (next) => props.edit(AUTO_COMPACT_FIELD, next ? 'true' : 'false'),
+              onReset: () => props.resetField(AUTO_COMPACT_FIELD)
+            }),
+            jsx(TimeoutConfiguration, {
+              t,
+              state,
+              edit: props.edit,
+              resetField: props.resetField
+            })
+          ]
         })
       });
     }
@@ -3176,7 +3337,11 @@ window.__ModuleLoader__.load({
        * @param {any} scope - 该设置命名空间已绑定的设置作用域。
        */
       constructor(scope) {
-        this.form = new P.SettingsFormModel(scope, [settingsBooleanField(AUTO_COMPACT_FIELD)]);
+        this.form = new P.SettingsFormModel(scope, [
+          settingsBooleanField(AUTO_COMPACT_FIELD),
+          settingsTimeoutField(STREAM_FIRST_BYTE_FIELD, 1, 120, false),
+          settingsTimeoutField(STREAM_IDLE_FIELD, 60, 600, true)
+        ]);
         this.store = this.form.bind(() => this.projection());
       }
 
@@ -3186,7 +3351,12 @@ window.__ModuleLoader__.load({
        * @returns {object} 快照。
        */
       projection() {
-        return { ...this.form.shell(), autoCompact: this.form.field(AUTO_COMPACT_FIELD) };
+        return {
+          ...this.form.shell(),
+          autoCompact: this.form.field(AUTO_COMPACT_FIELD),
+          firstByteTimeout: this.form.field(STREAM_FIRST_BYTE_FIELD),
+          idleTimeout: this.form.field(STREAM_IDLE_FIELD)
+        };
       }
 
       /**
@@ -4484,6 +4654,9 @@ window.__ModuleLoader__.load({
     exports.AutoCompactCard = AutoCompactCard;
     exports.AutoCompactToggleRow = AutoCompactToggleRow;
     exports.settingsBooleanField = settingsBooleanField;
+    // 1.44.0：设置页「超时配置」区块（毫秒存储 / 秒显示）——离线冒烟用它断言字段换算与范围校验。
+    exports.TimeoutConfiguration = TimeoutConfiguration;
+    exports.settingsTimeoutField = settingsTimeoutField;
     // 侧边提问组件的纯函数与组件（离线冒烟用；不影响运行时）。
     exports.createSideAskStore = createSideAskStore;
     exports.formatSideAskQuoteText = formatSideAskQuoteText;

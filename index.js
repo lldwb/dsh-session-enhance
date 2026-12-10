@@ -54,6 +54,13 @@ import { createContextHandler, installContextChannel, MANUAL_COMPACT_TIMEOUT_MS 
 import { createCompactionDriver, defaultCompactJournalPath, installEagerSummarizer } from './lib/compact/host.mjs';
 import { installCompactionReasoningEffort } from './lib/compact/summary-effort.mjs';
 import { readOption } from './lib/compact/options.mjs';
+import {
+  FIRST_BYTE_TIMEOUT_MS,
+  IDLE_TIMEOUT_MS,
+  installLlmTimeouts,
+  normalizeFirstByteTimeoutMs,
+  normalizeIdleTimeoutMs,
+} from './lib/llm/timeouts.mjs';
 import { createSubagentHandler } from './lib/subagent/host.mjs';
 
 /** Cordis 插件名：与包根 specifier 同名。 */
@@ -110,6 +117,20 @@ export const Config = z.object({
   // 显式配 `inherit`（仍然接受上游 400 的风险，见 lib/compact/summary-effort.mjs）。
   // 合法值：inherit / low / medium / high / xhigh / max（minimal 与 off 归一化为 low）。
   summaryReasoningEffort: z.string().default('low').volatile(),
+  // 1.44.0：模型请求的两道流式超时（设置页「超时配置」区块，单位毫秒）。
+  //
+  // 现场（session-3d5ff59d）：sub2api 路由连续 6 次 `pi-ai stream idle timeout after
+  // 300000ms`，每次空等 5 分钟、官方 llm-retry 重试后照旧，累计约 30 分钟。pi-ai 的
+  // 5 分钟 idle 是按 provider 配置的（插件改不了），且只有「流中静默」一种形态；这里
+  // 补两道更短、可热更新的闸：
+  //
+  // - `streamFirstByteTimeoutMs`：请求开始 → 第一个 chunk，默认 60 秒，范围 1–120 秒；
+  // - `streamIdleTimeoutMs`：chunk 之间的最大间隔，默认 120 秒，范围 60–600 秒，0 = 关闭。
+  //
+  // 超时只中止**本次请求**并交回 `TIMEOUT` 失败，是否重试仍由官方 `llm-retry` 按路由的
+  // `retryPolicy` 决定（见 `lib/llm/timeouts.mjs` 的模块注释）。
+  streamFirstByteTimeoutMs: z.number().default(FIRST_BYTE_TIMEOUT_MS).volatile(),
+  streamIdleTimeoutMs: z.number().default(IDLE_TIMEOUT_MS).volatile(),
 });
 
 export { BUILD };
@@ -158,6 +179,16 @@ export function apply(ctx, config) {
     logger: ctx.logger,
     readEffort: () => readOption(config, 'summaryReasoningEffort', 'low'),
   });
+  // 1.44.0：模型请求两道流式超时（首字节 / 静默）。在适配器边界收紧、超时即取消请求；
+  // 官方 llm-retry 仍按路由的 retryPolicy 决定是否重试。装在 compaction driver 之前，
+  // 这样压缩摘要请求同样受约束（摘要调用也走 `ctx.llm.stream()`）。
+  const readTimeoutPlan = () => ({
+    firstByteMs: normalizeFirstByteTimeoutMs(
+      readOption(config, 'streamFirstByteTimeoutMs', FIRST_BYTE_TIMEOUT_MS),
+    ),
+    idleMs: normalizeIdleTimeoutMs(readOption(config, 'streamIdleTimeoutMs', IDLE_TIMEOUT_MS)),
+  });
+  const llmTimeouts = installLlmTimeouts(ctx, { logger: ctx.logger, readPlan: readTimeoutPlan });
   const driver = createCompactionDriver({
     ctx,
     readAutoCompact,
@@ -206,6 +237,6 @@ export function apply(ctx, config) {
   }
 
   ctx.logger?.info?.(
-    `dsh-session-enhance: ready (5 tools + context rpc + tiered compaction, build=${BUILD})`,
+    `dsh-session-enhance: ready (5 tools + context rpc + tiered compaction + llm timeouts, build=${BUILD}, timeoutMode=${llmTimeouts.mode})`,
   );
 }

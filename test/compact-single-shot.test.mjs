@@ -231,8 +231,7 @@ test('1.43.0：单次摘要超时 → 退到分块并合成成功；该会话被
   assert.ok(llmCalls.length > beforeLlm, '第二次仍走段摘要');
 });
 
-test('1.43.0：段摘要超时**不**被当可回退（不二分、不偷偷吞掉），原样失败', async () => {
-  // 先让会话被记住（第一次单次摘要超时 → 回退分块并记住），之后段摘要超时必须原样失败，
+test('1.43.0：段摘要超时**不**被当可回退（不二分、不偷偷吞掉），原样失败', async () => {  // 先让会话被记住（第一次单次摘要超时 → 回退分块并记住），之后段摘要超时必须原样失败，
   // 而不是把「上游慢」误当「段太大」去二分——否则会放大等待并掩盖上游问题。
   const env = makeTimeoutFallbackEnvironment();
   env.driver.patchEngine(env.engine);
@@ -252,4 +251,72 @@ test('1.43.0：段摘要超时**不**被当可回退（不二分、不偷偷吞�
   });
   await assert.rejects(() => env.engine.summarize(input, env.agent), /timeout/i);
   assert.equal(segmentCalls, 1, '段摘要超时应一次失败，不得二分重试');
+});
+
+test('1.45.7：单次摘要的不可恢复失败必须留痕（journal single-shot-failed + diag 计数）', async () => {
+  // 现场（2026-12-10 沙箱回放）：压缩只留下 `Connection error.`，分不清死在单次还是分块、
+  // 是模型调用还是本地逻辑。现在要求：不可恢复的单次失败写 journal，并进 diag。
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-se-single-failed-'));
+  const journalPath = path.join(dir, 'compact-journal.jsonl');
+
+  let summarizeCalls = 0;
+  const engine = {
+    config: { maxTokens: 65_536 },
+    compactIfNeeded: async () => null,
+    summarize: async () => {
+      summarizeCalls += 1;
+      const error = new Error('Connection error.');
+      error.code = 'TRANSPORT';
+      throw error;
+    },
+  };
+  const services = {
+    compaction: engine,
+    llm: { stream: () => { throw new Error('should not reach chunked'); } },
+    sessionQuery: { readSession: async () => ({ events: [] }) },
+  };
+  const ctx = {
+    get: (name) => services[name],
+    on: () => () => {},
+    effect: (factory) => { factory(); return () => {}; },
+    logger: { info() {}, warn() {}, debug() {} },
+  };
+  const driver = createCompactionDriver({ ctx, readAutoCompact: () => true, logger: ctx.logger, journalPath });
+  const agent = {
+    session: {
+      id: 'session-single-failed',
+      requestContext: () => ({ contextWindow: 1_000_000 }),
+      requestHeader: () => ({ config: { provider: 'p', model: 'm', reasoningEffort: 'off' }, tools: [] }),
+      surface: { replaceGeneration: 1 },
+      append: () => ({ seq: 1 }),
+      toolHistory: () => [],
+    },
+    ctx: { get: () => undefined },
+    options: { provider: 'p', model: 'm' },
+  };
+  driver.patchEngine(engine);
+
+  await assert.rejects(
+    () => engine.summarize({ messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }] }, agent),
+    /Connection error/,
+  );
+  assert.equal(summarizeCalls, 3, 'TRANSPORT 属暂时性失败，单次摘要会先重试（3 次）再判失败；不回落分块');
+
+  const entries = fs.readFileSync(journalPath, 'utf8').split('\n').filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.kind === 'single-shot-failed');
+  assert.equal(entries.length, 1, 'journal 必须有一条 single-shot-failed');
+  assert.equal(entries[0].sessionId, 'session-single-failed');
+  assert.equal(entries[0].code, 'TRANSPORT');
+  assert.match(entries[0].message, /Connection error/);
+  assert.equal(typeof entries[0].estimated, 'number', '必须带走估算值，便于判断是否临界');
+
+  const diag = driver.diag();
+  assert.equal(diag.singleShotFailures, 1);
+  assert.equal(diag.lastSingleShotFailure?.sessionId, 'session-single-failed');
+  assert.equal(diag.lastSingleShotFailure?.code, 'TRANSPORT');
+  fs.rmSync(dir, { recursive: true, force: true });
 });

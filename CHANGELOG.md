@@ -3,6 +3,22 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.45.7 — 2026-12-10
+
+### 单次摘要的「不可恢复失败」不再静默：写 journal + 进 diag
+
+排障盲区（沙箱回放实录）：压缩只留下 `compaction/end.error = "Connection error."`，分不清这次
+失败是死在**单次摘要**还是**分块阶段**、是模型调用还是本地逻辑——因为单次摘要的 catch 里
+`if (!recoverable(error)) throw error` 直接抛，什么痕迹都不留。
+
+**改动**：不可恢复的单次失败现在会写 `single-shot-failed`（sessionId / code / message /
+timeout / overflow / **estimated 与 singleShotMaxTokens** / shape），并计入
+`diag.singleShotFailures` 与 `diag.lastSingleShotFailure`；与 `chunkedFailures` 分开，
+`connection error`、`no adapter`、4xx 这类错误一眼可归因。
+
+**验证**：新增 1 条接线级单测（TRANSPORT 错误 → 重试 3 次后失败、不回退分块、journal 有
+`single-shot-failed`、diag 计数与最近现场正确）；全量测试全绿。
+
 ## 1.45.6 — 2026-12-10
 
 ### 热载自愈再修一层：跨模块实例的 wrapper 链必须整体丢弃

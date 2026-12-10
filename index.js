@@ -55,6 +55,7 @@ import { createCompactionDriver, defaultCompactJournalPath, installEagerSummariz
 import { installCompactionReasoningEffort } from './lib/compact/summary-effort.mjs';
 import { readOption } from './lib/compact/options.mjs';
 import {
+  createTimeoutDiagnostics,
   FIRST_BYTE_TIMEOUT_MS,
   IDLE_TIMEOUT_MS,
   installLlmTimeouts,
@@ -188,7 +189,29 @@ export function apply(ctx, config) {
     ),
     idleMs: normalizeIdleTimeoutMs(readOption(config, 'streamIdleTimeoutMs', IDLE_TIMEOUT_MS)),
   });
-  const llmTimeouts = installLlmTimeouts(ctx, { logger: ctx.logger, readPlan: readTimeoutPlan });
+  const timeoutDiagnostics = createTimeoutDiagnostics();
+  const llmTimeouts = installLlmTimeouts(ctx, {
+    logger: ctx.logger,
+    readPlan: readTimeoutPlan,
+    diagnostics: timeoutDiagnostics,
+  });
+  // 降级要显式：装不上 / 只能事件层兜底时必须让人看见，否则用户以为闸在、其实没在
+  // （或无法提前取消底层请求）。启动日志同时带 mode，便于事后对版本。
+  if (llmTimeouts.mode === 'event') {
+    ctx.logger?.warn?.(
+      '[dsh-session-enhance] llm stream timeouts degraded to llm/stream listener (llm.adapterStream missing): fail-fast works, but the underlying request is not cancelled early',
+    );
+  } else if (llmTimeouts.mode === 'none') {
+    ctx.logger?.warn?.(
+      '[dsh-session-enhance] llm stream timeouts are NOT installed (llm service unavailable and llm/stream listener missing): streamFirstByteTimeoutMs / streamIdleTimeoutMs will have no effect',
+    );
+  }
+  /** `context/diag` 读取的超时快照（模式 + 生效值 + 计数/最近一次）。 */
+  const readLlmTimeouts = () => ({
+    mode: llmTimeouts.mode,
+    ...readTimeoutPlan(),
+    ...timeoutDiagnostics.snapshot(),
+  });
   const driver = createCompactionDriver({
     ctx,
     readAutoCompact,
@@ -224,6 +247,8 @@ export function apply(ctx, config) {
     driver,
     // 1.41.4：手动压缩墙钟上限可配置（volatile：设置页/profile patch 改了立即生效）。
     readTimeoutMs: () => readOption(config, 'manualCompactTimeoutMs', MANUAL_COMPACT_TIMEOUT_MS),
+    // 1.44.1：模型请求超时的模式 / 生效值 / 计数（`context/diag` 的 llmTimeouts 字段）。
+    readLlmTimeouts,
   }));
 
   // 设置页由浏览器半自绘（「设置 → 插件 → 会话增强」），关掉自动生成页避免双页。

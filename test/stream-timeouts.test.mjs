@@ -24,6 +24,7 @@ import {
   FIRST_BYTE_MAX_MS,
   IDLE_MIN_MS,
   IDLE_MAX_MS,
+  createTimeoutDiagnostics,
   enforceStreamTimeouts,
   fuseSignal,
   installLlmTimeouts,
@@ -397,6 +398,70 @@ test('llm 服务缺失时安静降级（mode = none）', () => {
   const installed = installLlmTimeouts(fakeCtx(undefined), { readPlan: () => ({}) });
   assert.equal(installed.mode, 'none');
   installed.restore();
+});
+
+test('超时诊断：计数 + 最近一次归因（provider / model / purpose）', async () => {
+  const diagnostics = createTimeoutDiagnostics();
+  assert.equal(diagnostics.snapshot().firstByteTimeouts, 0);
+  assert.equal(diagnostics.snapshot().lastTimeoutKind, '');
+
+  // 首字节超时
+  const first = fakeLlm(async function* () {
+    await new Promise(() => {});
+  });
+  const ctx = fakeCtx(first.llm);
+  installLlmTimeouts(ctx, {
+    readPlan: () => ({ firstByteMs: 20, idleMs: 20 }),
+    diagnostics,
+  });
+  await collect(
+    first.llm.stream({ provider: 'sub2api', model: 'deepseek-flash', messages: [], purpose: 'compaction' }),
+  );
+  let snap = diagnostics.snapshot();
+  assert.equal(snap.firstByteTimeouts, 1);
+  assert.equal(snap.idleTimeouts, 0);
+  assert.equal(snap.lastTimeoutKind, 'first-byte');
+  assert.equal(snap.lastTimeoutProvider, 'sub2api');
+  assert.equal(snap.lastTimeoutModel, 'deepseek-flash');
+  assert.equal(snap.lastTimeoutPurpose, 'compaction');
+  assert.match(snap.lastTimeoutAt, /^\d{4}-\d{2}-\d{2}T/);
+
+  // 静默超时（换一个 llm 实例，避免 patchedLlms 幂等短路）
+  const idleLlm = fakeLlm(async function* () {
+    yield { type: 'text-delta', index: 0, text: 'first' };
+    await new Promise(() => {});
+  });
+  const idleCtx = fakeCtx(idleLlm.llm);
+  installLlmTimeouts(idleCtx, {
+    readPlan: () => ({ firstByteMs: 200, idleMs: 20 }),
+    diagnostics,
+  });
+  await collect(idleLlm.llm.stream({ provider: 'p', model: 'm', messages: [] }));
+  snap = diagnostics.snapshot();
+  assert.equal(snap.firstByteTimeouts, 1, '静默超时不增加首字节计数');
+  assert.equal(snap.idleTimeouts, 1);
+  assert.equal(snap.lastTimeoutKind, 'idle');
+});
+
+test('调用方已 abort 时撞上超时：只清理、不产出 TIMEOUT、不计诊断', async () => {
+  const diagnostics = createTimeoutDiagnostics();
+  const caller = new AbortController();
+  caller.abort(new Error('user stop'));
+  const { llm } = fakeLlm(async function* () {
+    await new Promise(() => {});
+  });
+  const ctx = fakeCtx(llm);
+  installLlmTimeouts(ctx, {
+    readPlan: () => ({ firstByteMs: 20, idleMs: 20 }),
+    diagnostics,
+  });
+
+  const chunks = await collect(
+    llm.stream({ provider: 'p', model: 'm', messages: [], signal: caller.signal }),
+  );
+  assert.deepEqual(chunks, [], '用户中止不应被记成上游超时');
+  assert.equal(diagnostics.snapshot().firstByteTimeouts, 0);
+  assert.equal(diagnostics.snapshot().idleTimeouts, 0);
 });
 
 // #endregion

@@ -247,6 +247,34 @@ test('diag：报告软依赖是否在场与超时配置', async () => {
   });
 });
 
+test('diag：透出模型请求超时的模式 / 生效值 / 计数；读取失败不拖垮诊断', async () => {
+  const env = makeCtx({ agent, compaction: { compactNow: () => {} }, pressure: {} });
+  const snapshot = {
+    mode: 'adapter',
+    firstByteMs: 60_000,
+    idleMs: 120_000,
+    firstByteTimeouts: 2,
+    idleTimeouts: 1,
+    lastTimeoutKind: 'idle',
+    lastTimeoutProvider: 'sub2api',
+    lastTimeoutModel: 'deepseek-flash',
+    lastTimeoutPurpose: '',
+    lastTimeoutAt: '2026-12-10T02:00:00.000Z'
+  };
+  const result = await createContextHandler({ ctx: env.ctx, readLlmTimeouts: () => snapshot })('diag', {});
+  assert.deepEqual(result.value.llmTimeouts, snapshot);
+
+  // 读取器抛错：diag 仍成功，只是没有 llmTimeouts 字段（诊断不能因一个字段失败而整体失败）。
+  const broken = await createContextHandler({
+    ctx: env.ctx,
+    readLlmTimeouts: () => {
+      throw new Error('config gone');
+    }
+  })('diag', {});
+  assert.equal('llmTimeouts' in broken.value, false);
+  assert.equal(broken.value.hasCompaction, true);
+});
+
 test('compact：优先执行官方 /compact 命令（与用户输入走同一条链路），并解析结果', async () => {
   const executed = [];
   const env = makeCtx({

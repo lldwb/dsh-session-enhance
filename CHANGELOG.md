@@ -3,6 +3,31 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.44.1 — 2026-12-10
+
+### 可观测性 + 一处竞态：超时是否生效、触发几次、最近一次是谁
+
+**背景**：1.44.0 交付后复盘发现，这道能力是**在私有运行时收口上 patch** 的，但用户能
+看到的只有启动日志里的一行 `timeoutMode`——而实测沙箱/headless 不落启动日志；于是
+「闸到底装没装上、最近有没有真的超时、是首字节还是静默」事后无法回答。同时发现一个
+竞态：**用户点停止 / 回合被取消时，如果恰好撞上闸门到期，会补一条 `TIMEOUT` 终局**，
+把「用户中止」误记成「上游超时」。
+
+**改动**：
+
+1. `lib/llm/timeouts.mjs` 新增 `createTimeoutDiagnostics()`：按 `first-byte` / `idle`
+   计数，并记录最近一次的时间、provider、model、purpose（不保存 prompt 与密钥）。
+2. `context/diag` RPC 新增 `llmTimeouts` 字段：`{ mode, firstByteMs, idleMs,
+   firstByteTimeouts, idleTimeouts, lastTimeoutAt, lastTimeoutKind, lastTimeoutProvider,
+   lastTimeoutModel, lastTimeoutPurpose }`；读取器抛错时**省略该字段**、其余诊断照常。
+3. `enforceStreamTimeouts()` 新增 `callerSignal`：调用方已 abort 时只清理、不产出终局、
+   不计诊断（用户中止不能被记成上游超时）。
+4. 降级显式化：`installLlmTimeouts` 返回 `mode`，`index.js` 在 `event`（只能快速失败、
+   不能提前取消）与 `none`（完全没装上）时各发一次 **warn**，不再只有 info 日志。
+
+**验证**：`node --test` 全绿（新增 3 条：诊断计数/归因、调用方 abort 竞态、`diag`
+透出与读取失败降级）；其余 523 条无回归。
+
 ## 1.44.0 — 2026-12-10
 
 ### 新能力：模型请求的两道流式超时（设置页「超时配置」）

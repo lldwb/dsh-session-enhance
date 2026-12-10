@@ -1,0 +1,438 @@
+/**
+ * 1.45.0：压缩质量的四项改动 + 全库取证发现的失败类。
+ *
+ * ## 改动
+ *
+ * 1. **摘要输入瘦身**（`lib/compact/shape.mjs`）：tool result 正文与 tool-call
+ *    `arguments` 是压缩输入里体积最大、信息密度最低的两类内容，原样送进摘要会
+ *    挤掉真正承载意图的对话文本（无关内容保留 + 关键上下文丢失）。
+ * 2. **保头保尾、丢中间**：工作预算超限时，旧实现把最旧的内容整段丢掉——而最旧的
+ *    那几行正是任务定义与最初的关键决策。
+ * 3. **段摘要指令给出明确取舍**：旧指令只说「preserve 一堆东西」，模型会把大段
+ *    工具输出照抄进摘要，同时漏掉「未完成的工作」。
+ * 4. **`terminated` 归入暂时性失败**：全库 2737 份会话取证发现这个失败类从未被
+ *    覆盖，被误判成「确定性失败」→ 触发 15 分钟冷却，而重试一次通常就能成功。
+ *
+ * @module dsh-session-enhance/test/compact-quality
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  DEFAULT_ARG_VALUE_CHARS,
+  DEFAULT_KEEP_RECENT_MESSAGES,
+  DEFAULT_TEXT_CHARS,
+  DEFAULT_TOOL_CALL_ARG_CHARS,
+  DEFAULT_TOOL_RESULT_CHARS,
+  clipSummaryText,
+  clipText,
+  describeShape,
+  shapeMessage,
+  shapeSummaryInput,
+  shapeToolCallArguments,
+  shapeToolResultText,
+  signalLinesOf,
+} from '../lib/compact/shape.mjs';
+import {
+  HEAD_ANCHOR_RATIO,
+  SEGMENT_INSTRUCTION,
+  chunkedSummarize,
+  formatMessage,
+} from '../lib/compact/summarizer.mjs';
+import { isTransientUpstreamFailure } from '../lib/compact/overflow.mjs';
+
+// ---------------------------------------------------------------------------
+// A. 瘦身：只降采样低密度内容，人写的文本默认不动
+// ---------------------------------------------------------------------------
+
+test('1.45.0：默认不裁剪人写的文本（压缩的目的正是留下它们）', () => {
+  assert.equal(DEFAULT_TEXT_CHARS, 0, '默认必须是不裁剪');
+  const long = 'x'.repeat(50_000);
+  assert.equal(clipText(long, DEFAULT_TEXT_CHARS, 'message text'), long);
+  // 显式给上限时才裁剪。
+  assert.ok(clipText(long, 1_000, 'message text').length < 1_200);
+});
+
+test('1.45.0：tool result 保留头尾 + 信号行，中间折叠', () => {
+  const body = [
+    'starting build',
+    ...Array.from({ length: 200 }, (_, index) => `noise line ${index}`),
+    'ERROR: cannot find module "foo"',
+    '  at src/app.ts:42:13',
+    ...Array.from({ length: 200 }, (_, index) => `more noise ${index}`),
+    'done',
+  ].join('\n');
+  const shaped = shapeToolResultText(body, 2_000);
+  assert.ok(shaped.length <= 2_600, `实际 ${shaped.length}`);
+  assert.match(shaped, /chars of tool output omitted/, '必须标注折叠量');
+  assert.match(shaped, /ERROR: cannot find module/, '错误行必须保留');
+  assert.match(shaped, /src\/app\.ts:42/, '路径必须保留');
+  assert.match(shaped, /starting build/, '头部保留');
+  assert.match(shaped, /done/, '尾部保留');
+});
+
+test('1.45.0：短内容完全不受影响（瘦身只在超限时生效）', () => {
+  assert.equal(shapeToolResultText('ok', DEFAULT_TOOL_RESULT_CHARS), 'ok');
+  assert.equal(shapeToolCallArguments('{"command":"ls"}', DEFAULT_TOOL_CALL_ARG_CHARS), '{"command":"ls"}');
+  const message = { role: 'user', content: [{ type: 'text', text: 'hi' }] };
+  assert.equal(shapeMessage(message).message, message, '未变化时返回同一个对象');
+});
+
+test('1.45.0：tool-call arguments 保留短字段、截断长值', () => {
+  const args = JSON.stringify({
+    file_path: 'E:/dsh-plugins/dsh-session-enhance/lib/compact/host.mjs',
+    content: 'y'.repeat(30_000),
+    old_string: 'z'.repeat(20_000),
+    replace_all: false,
+  });
+  const shaped = shapeToolCallArguments(args, DEFAULT_TOOL_CALL_ARG_CHARS, DEFAULT_ARG_VALUE_CHARS);
+  assert.ok(shaped.length <= DEFAULT_TOOL_CALL_ARG_CHARS + 200, `实际 ${shaped.length}`);
+  // 路径与布尔字段原样保留（定位信息不能丢）。
+  assert.match(shaped, /host\.mjs/);
+  assert.match(shaped, /"replace_all":false/);
+  // 长值被截断并标注。
+  assert.match(shaped, /chars omitted/);
+  // 仍是合法 JSON。
+  assert.doesNotThrow(() => JSON.parse(shaped));
+});
+
+test('1.45.0：arguments 不是合法 JSON 时退回整串头尾截断', () => {
+  const raw = 'not json '.repeat(5_000);
+  const shaped = shapeToolCallArguments(raw, 800);
+  assert.ok(shaped.length <= 900);
+  assert.match(shaped, /omitted/);
+});
+
+test('1.45.0：最近 N 条消息不瘦身（当前回合的现场）', () => {
+  const messages = Array.from({ length: 10 }, (_, index) => ({
+    role: 'tool',
+    content: [{ type: 'text', text: `result-${index}-` + 'x'.repeat(20_000) }],
+  }));
+  const { input, stats } = shapeSummaryInput({ messages }, { keepRecentMessages: DEFAULT_KEEP_RECENT_MESSAGES });
+  assert.equal(input.messages.length, 10, '不删消息');
+  // 前 4 条被瘦身，后 6 条原样。
+  assert.ok(input.messages[0].content[0].text.length < 5_000);
+  assert.equal(input.messages[9].content[0].text.length, messages[9].content[0].text.length);
+  assert.equal(input.messages[6].content[0].text.length, messages[6].content[0].text.length);
+  assert.ok(describeShape(stats).charsRemoved > 0, '被保护之外的消息必须真的被瘦身');
+});
+
+test('1.45.0：瘦身不删消息、不删内容块（协议配对必须保持）', () => {
+  const messages = [
+    {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: 'thinking' },
+        { type: 'tool-call', name: 'write_file', arguments: JSON.stringify({ content: 'q'.repeat(50_000) }) },
+      ],
+    },
+    { role: 'tool', content: [{ type: 'text', text: 'r'.repeat(50_000) }] },
+  ];
+  const { input } = shapeSummaryInput({ messages }, { keepRecentMessages: 0 });
+  assert.equal(input.messages.length, 2);
+  assert.equal(input.messages[0].content.length, 2, '块数量不变');
+  assert.equal(input.messages[0].content[1].type, 'tool-call');
+  assert.equal(input.messages[0].content[1].name, 'write_file', '工具名不变');
+  assert.equal(input.messages[1].content[0].type, 'text');
+  // tools 原样透传。
+  const withTools = shapeSummaryInput({ messages, tools: [{ name: 'x' }] }, { keepRecentMessages: 0 });
+  assert.deepEqual(withTools.input.tools, [{ name: 'x' }]);
+});
+
+test('1.45.0：阈值写 0 = 关掉该类瘦身（绝不能被钳成「截到 64 字符」）', () => {
+  const long = 'x'.repeat(10_000);
+  assert.equal(clipText(long, 0), long);
+  assert.equal(clipText(long, -1), long);
+  assert.equal(clipText(long, Number.NaN), long);
+  assert.equal(shapeToolResultText(long, 0), long);
+  assert.equal(shapeToolCallArguments(`{"a":"${long}"}`, 0), `{"a":"${long}"}`);
+  assert.equal(clipSummaryText(long, 0), long);
+});
+
+test('1.45.0：describeShape 汇总砍掉的量', () => {
+  const summary = describeShape({ charsBefore: 100_000, charsAfter: 20_000, toolResults: 3, toolCalls: 2 });
+  assert.equal(summary.charsRemoved, 80_000);
+  assert.equal(summary.tokensRemoved, 20_000);
+  assert.equal(summary.toolResults, 3);
+  assert.equal(summary.toolCalls, 2);
+  // 非法输入不抛。
+  assert.equal(describeShape(undefined).charsRemoved, 0);
+});
+
+test('1.45.0：signalLinesOf 只挑错误 / 路径 / 待办行', () => {
+  const lines = signalLinesOf([
+    'plain noise',
+    'ERROR: boom',
+    'noise again',
+    'at E:/foo/bar.ts:12',
+    'TODO: finish this',
+  ].join('\n'), 1_000);
+  assert.ok(lines.some((line) => line.includes('ERROR')));
+  assert.ok(lines.some((line) => line.includes('bar.ts')));
+  assert.ok(lines.some((line) => line.includes('TODO')));
+  assert.ok(!lines.some((line) => line === 'plain noise'));
+});
+
+test('1.45.0：formatMessage 对 tool result 与 arguments 降采样', () => {
+  const line = formatMessage({
+    role: 'tool',
+    content: [{ type: 'text', text: 'ERROR: x\n' + 'n'.repeat(30_000) }],
+  });
+  assert.ok(line.length < 4_000, `实际 ${line.length}`);
+  assert.match(line, /ERROR: x/);
+});
+
+// ---------------------------------------------------------------------------
+// B. 保头保尾：任务定义不能被整段丢掉
+// ---------------------------------------------------------------------------
+
+test('1.45.0：工作预算超限时保留开头（任务定义）与结尾，丢中间', async () => {
+  const lines = Array.from({ length: 40 }, (_, index) => ({
+    role: 'user',
+    content: [{ type: 'text', text: `LINE-${index}-` + 'x'.repeat(1_000) }],
+  }));
+  const seen = [];
+  const budget = {
+    available: 4_000,
+    segmentTokens: 1_000,
+    mapMaxTokens: 8_192,
+    maxSegments: 8,
+    maxMapCalls: 32,
+    maxSplitDepth: 2,
+    singleShotMaxTokens: 250_000,
+  };
+  await chunkedSummarize({
+    input: { messages: lines },
+    budget,
+    deps: {
+      log: () => {},
+      isOverflow: () => false,
+      mapSegment: async (prompt) => {
+        seen.push(prompt);
+        return { text: '段摘要' };
+      },
+      synthesize: async () => ({ summary: [{ type: 'text', text: '总摘要' }] }),
+    },
+  });
+  const joined = seen.join('\n');
+  assert.match(joined, /LINE-0-/, '最早的任务定义必须保留');
+  assert.match(joined, /LINE-39-/, '最新内容必须保留');
+  assert.match(joined, /older line\(s\) omitted/, '省略必须显式标注');
+  // 中间确实被丢掉了。
+  assert.ok(!joined.includes('LINE-20-'), '中间内容应被丢弃');
+});
+
+test('1.45.0：头部锚点占比受 HEAD_ANCHOR_RATIO 约束（不把预算全给开头）', () => {
+  assert.ok(HEAD_ANCHOR_RATIO > 0 && HEAD_ANCHOR_RATIO <= 0.3);
+});
+
+test('1.45.0：不超预算时行为不变（不产生省略标记、不丢行）', async () => {
+  const prompts = [];
+  await chunkedSummarize({
+    input: { messages: [{ role: 'user', content: [{ type: 'text', text: 'short' }] }] },
+    budget: {
+      available: 200_000,
+      segmentTokens: 1_000,
+      mapMaxTokens: 8_192,
+      maxSegments: 8,
+      maxMapCalls: 16,
+      maxSplitDepth: 2,
+      singleShotMaxTokens: 250_000,
+    },
+    deps: {
+      log: () => {},
+      isOverflow: () => false,
+      mapSegment: async (prompt) => {
+        prompts.push(prompt);
+        return { text: '段摘要' };
+      },
+      synthesize: async () => ({ summary: [{ type: 'text', text: '总摘要' }] }),
+    },
+  });
+  assert.ok(prompts.every((prompt) => !prompt.includes('older line(s) omitted')));
+});
+
+// ---------------------------------------------------------------------------
+// C. 段摘要指令：明确「必须保留」与「必须丢弃」
+// ---------------------------------------------------------------------------
+
+test('1.45.0：段摘要指令给出明确取舍（保留未完成工作 / 丢弃工具输出正文）', () => {
+  assert.match(SEGMENT_INSTRUCTION, /condensing one segment/, '稳定片段必须保留（E2E mock 靠它分类）');
+  assert.match(SEGMENT_INSTRUCTION, /MUST PRESERVE/);
+  assert.match(SEGMENT_INSTRUCTION, /MUST DROP/);
+  assert.match(SEGMENT_INSTRUCTION, /unfinished|pending/i, '必须点名未完成的工作');
+  assert.match(SEGMENT_INSTRUCTION, /tool outputs/i, '必须点名丢弃工具输出正文');
+});
+
+test('1.45.0：clipSummaryText 从被折叠的中段捞回信号行', () => {
+  const text = [
+    'summary head',
+    ...Array.from({ length: 100 }, (_, index) => `filler ${index}`),
+    'ERROR: the build still fails on host.mjs',
+    ...Array.from({ length: 100 }, (_, index) => `more filler ${index}`),
+    'summary tail',
+  ].join('\n');
+  const clipped = clipSummaryText(text, 1_500);
+  assert.ok(clipped.length <= 1_800, `实际 ${clipped.length}`);
+  assert.match(clipped, /ERROR: the build still fails/, '中段的错误结论必须捞回');
+  assert.match(clipped, /summary head/);
+  assert.match(clipped, /summary tail/);
+});
+
+// ---------------------------------------------------------------------------
+// D. terminated：全库取证发现的未覆盖失败类
+// ---------------------------------------------------------------------------
+
+test('1.45.0：terminated（连接被断开）按暂时性失败处理——可退避重试', () => {
+  assert.equal(isTransientUpstreamFailure(new Error('terminated')), true);
+  assert.equal(isTransientUpstreamFailure(new Error('TypeError: terminated')), true);
+  assert.equal(isTransientUpstreamFailure(new Error('fetch failed')), true);
+});
+
+test('1.45.0：用户主动中止绝不能被误判成可重试', () => {
+  assert.equal(isTransientUpstreamFailure(new Error('Request aborted')), false);
+  assert.equal(isTransientUpstreamFailure(new Error('the operation was terminated by the user')), false);
+  assert.equal(isTransientUpstreamFailure(new Error('cancelled by user')), false);
+});
+
+test('1.45.0：确定性失败仍然不重试（超窗 / 认证 / 输出上限）', () => {
+  for (const message of [
+    'maximum context length is 1048576 tokens',
+    '401 Unauthorized',
+    'segment summary hit the token cap with no text',
+    'summarization produced no text summary content',
+  ]) {
+    assert.equal(isTransientUpstreamFailure(new Error(message)), false, message);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// E. 递归护栏：总摘要期间官方 summarizer 再调 engine.summarize 不得重入分块
+// ---------------------------------------------------------------------------
+
+test('1.45.0：官方总摘要内部再调 engine.summarize 时不再重入分块（真实事故：1800 秒超时）', async () => {
+  const { createCompactionDriver } = await import('../lib/compact/host.mjs');
+
+  const llmCalls = [];
+  const services = {
+    llm: {
+      async *stream(options) {
+        llmCalls.push(options);
+        yield { type: 'text-delta', index: 0, text: '段摘要' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      },
+    },
+    tokenMeter: { measure: () => ({ totalTokens: 0 }), estimateMessage: () => 10 },
+    agentPresets: { serviceFor: () => undefined },
+  };
+  const ctx = {
+    get: (name) => services[name],
+    on: () => () => {},
+    effect: (factory) => {
+      factory();
+      return () => {};
+    },
+    logger: { info() {}, warn() {}, debug() {} },
+  };
+
+  const agent = {
+    options: { provider: 'test', model: 'test-model' },
+    session: {
+      id: 's-recursion',
+      requestContext: () => ({ contextWindow: 20_000 }),
+      requestHeader: () => ({ config: { provider: 'test', model: 'test-model', maxTokens: 0 } }),
+      surface: { replaceGeneration: 1 },
+    },
+    ctx: { get: () => undefined },
+  };
+
+  // 官方 summarizer：它内部会**再次调用 engine.summarize**（真实行为），
+  // 没有护栏时这会重新进入分块路径，形成无限递归。
+  let reentrantCalls = 0;
+  let engine;
+  const officialSummarize = async (input) => {
+    reentrantCalls += 1;
+    if (reentrantCalls === 1) {
+      // 第一次是「总摘要」：它按官方实现再调一次 engine.summarize。
+      await engine.summarize({ messages: [{ role: 'user', content: [{ type: 'text', text: 'again' }] }] }, agent, undefined);
+    }
+    return {
+      summary: [{ type: 'text', text: 'final summary' }],
+      rawOutput: [{ type: 'text', text: 'final summary' }],
+      llmStreamCall: true,
+      provider: 'test',
+      model: 'test-model',
+      maxTokens: 1024,
+    };
+  };
+  engine = { config: { maxTokens: 1024 }, summarize: officialSummarize };
+
+  const driver = createCompactionDriver({ ctx, readAutoCompact: () => false, logger: ctx.logger });
+  driver.ensureSummarizer(agent);
+
+  // 输入足够大 → 走分块。
+  const big = {
+    messages: Array.from({ length: 6 }, (_, index) => ({
+      role: 'user',
+      content: [{ type: 'text', text: `m${index}-` + 'x'.repeat(30_000) }],
+    })),
+  };
+  const result = await engine.summarize(big, agent, undefined);
+
+  assert.ok(result !== undefined, '压缩必须完成而不是无限递归');
+  // 官方 summarizer 只应被调用两次：一次总摘要 + 它内部那一次转发（都不再分块）。
+  assert.equal(reentrantCalls, 2, `官方 summarizer 调用次数应为 2，实际 ${reentrantCalls}`);
+  // 分块段调用只发生在外层那一次（内层转发被护栏拦下，不再产生新的段调用）。
+  assert.ok(llmCalls.length <= 8, `段调用不应因递归而膨胀，实际 ${llmCalls.length}`);
+});
+
+test('1.45.0：递归护栏不影响正常单次摘要路径', async () => {
+  const { createCompactionDriver } = await import('../lib/compact/host.mjs');
+  const services = {
+    llm: {
+      async *stream() {
+        yield { type: 'text-delta', index: 0, text: 'x' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      },
+    },
+    tokenMeter: { measure: () => ({ totalTokens: 0 }) },
+    agentPresets: { serviceFor: () => undefined },
+  };
+  const ctx = {
+    get: (name) => services[name],
+    on: () => () => {},
+    effect: (factory) => {
+      factory();
+      return () => {};
+    },
+    logger: { info() {}, warn() {}, debug() {} },
+  };
+  const agent = {
+    options: { provider: 'test', model: 'test-model' },
+    session: {
+      id: 's-single',
+      requestContext: () => ({ contextWindow: 1_000_000 }),
+      requestHeader: () => ({ config: { provider: 'test', model: 'test-model', maxTokens: 0 } }),
+      surface: { replaceGeneration: 1 },
+    },
+    ctx: { get: () => undefined },
+  };
+  let calls = 0;
+  const engine = {
+    config: { maxTokens: 1024 },
+    summarize: async () => {
+      calls += 1;
+      return { summary: [{ type: 'text', text: 'ok' }], llmStreamCall: true };
+    },
+  };
+  const driver = createCompactionDriver({ ctx, readAutoCompact: () => false, logger: ctx.logger });
+  driver.ensureSummarizer(agent);
+  const result = await engine.summarize(
+    { messages: [{ role: 'user', content: [{ type: 'text', text: 'small' }] }] },
+    agent,
+    undefined,
+  );
+  assert.equal(calls, 1, '小输入应走官方单次，不进分块');
+  assert.equal(result.summary[0].text, 'ok');
+});

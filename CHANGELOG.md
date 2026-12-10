@@ -3,6 +3,97 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.45.0 — 2026-12-10
+
+### 压缩质量：减少无关内容保留与关键上下文丢失 + 修掉总摘要无限递归
+
+**背景**：用户反馈「dsh 自带压缩问题多，插件虽已改进但效果仍不佳」，并要求结合真实 dsh 会话
+排查压缩失败。全库取证（2737 份会话日志，608 次 `compaction/start`、455 次失败）后定位到
+四个质量根因与一个此前**从未被覆盖**的失败类。
+
+#### 一、总摘要无限递归（真实事故：session-333917ef 手动压缩跑满 1800 秒）
+
+**现象**：修掉该会话的残留压缩锁后，手动压缩 4 段摘要 3 分钟就跑完了，本该只做**一次**
+官方总摘要就结束——journal 却显示连续 4 次 `chunked-start`，每次只有 1 段、输入越来越小
+（18147 → 5066 → 4854 chars），直到 1800 秒被掐断，会话再次被残留 `compaction/start` 锁死。
+
+**根因**：分块摘要的最后一步 `deps.synthesize` 调的是捕获来的 `original`（官方原 summarizer），
+但**官方 summarizer 内部会再次调用 `engine.summarize`** —— 而那个属性已被我们替换成
+`patchedSummarize`。于是重新进入分块路径，把上一次的输出当成新的「被压缩范围」再压一遍，
+无限递归。
+
+**修法**：`installChunkedSummarizer` 加**递归护栏**（`synthesizing` 标志）：处于总摘要调用栈内时，
+`patchedSummarize` 直接转发给 `original`，绝不再进分块。
+
+#### 二、摘要输入未瘦身（无关内容保留 + 关键上下文丢失）
+
+tool result 正文与 tool-call `arguments`（整份文件内容、整段脚本、构建日志）是压缩输入里
+体积最大、信息密度最低的两类内容，原样送进摘要会挤占预算，把真正承载意图的对话文本挤出
+摘要范围。
+
+**新增 `lib/compact/shape.mjs`**：摘要前降采样这两类内容——
+- tool result 保留头尾 + **信号行**（错误 / 失败 / 路径 / 待办），中间折叠并标注；
+- `arguments` 逐字段处理：短字段（路径、命令、标识符）原样保留，长字符串值截断并标注原长；
+- **不删消息、不删内容块**：tool-call ↔ tool-result 的协议配对与官方 `summarize({messages, tools})`
+  的输入契约都不变；
+- **人写的文本默认不裁剪**（`DEFAULT_TEXT_CHARS = 0`）——压缩的目的正是留下它们；
+- 最近 6 条消息**永不瘦身**（当前回合的现场）。
+
+实测（20 轮真实形态会话）：1,246,851 → 171,405 字符，**砍掉约 26.9 万 tokens**，
+错误行、文件路径、最近现场全部保留。
+
+#### 三、工作预算超限时整段丢最旧内容（关键上下文丢失）
+
+旧实现从最新一行往前累积到预算用完，把最旧的内容整段丢掉——而**最旧的那几行正是任务定义
+与最初的关键决策**。现在改为「**保头（任务定义，≤15% 预算）+ 保尾，丢中间**」，被丢弃的部分
+用显式标记写进 checkpoint，不假装摘要覆盖了它。
+
+#### 四、段摘要指令没有取舍（无关内容保留）
+
+旧指令只有一句「preserve 一堆东西」，模型会把大段工具输出照抄进摘要，同时漏掉「未完成的工作」。
+现在给出 **MUST PRESERVE**（意图与约束 / 决策与理由 / 未完成工作 / 定位信息）与
+**MUST DROP**（工具输出正文 / 已解决的重试 / 被后续推翻的内容）两张清单。
+段摘要与总摘要的截断改用 `clipSummaryText`，从中段捞回信号行。
+
+#### 五、`terminated` 从未被识别为暂时性失败
+
+全库取证发现 `terminated`（Node fetch/undici 连接被对端断开）不在任何识别表里，被归入
+「确定性失败」→ 触发 15 分钟冷却。真实后果：会话 333917ef 的压缩日志里 **949 次**
+`chunked-failed: terminated` 全部落在这个分支上——一个本该「退避几秒重试」的网络抖动被当成
+「同样的输入重试必然同样失败」。现在归入暂时性失败（只匹配整条消息就是 `terminated` 的形态，
+避免把用户主动中止误判成可重试）。
+
+#### 六、两个会话被残留压缩锁永久锁死（已修）
+
+`session-333917ef-7429-48dc-9906-4584e9001818`（seq 13385）与
+`0b18153b-bac8-4a29-b9f0-45bef9719259`（seq 1325）的 `compaction/start` 没有配对 `end`，
+重启也不清除。已用 `scripts/repair-compaction-lock.mjs --apply` 修复（脚本自带备份+复核）。
+**注意：宿主在跑时不要执行该脚本**（两个写者会互相覆盖）。
+
+#### 改动清单
+
+1. **新增 `lib/compact/shape.mjs`**：摘要输入瘦身（`shapeSummaryInput` / `shapeToolResultText` /
+   `shapeToolCallArguments` / `clipSummaryText` / `describeShape`）。
+2. `lib/compact/summarizer.mjs`：`formatMessage` 走瘦身；预算裁剪改「保头保尾」；段摘要指令
+   改为 MUST PRESERVE / MUST DROP；段摘要与总摘要截断改用 `clipSummaryText`。
+3. `lib/compact/host.mjs`：**递归护栏**；单次与分块摘要都先瘦身；`diag` 暴露
+   `shapeRuns` / `shapeCharsRemoved` / `shapeTokensRemoved` / `shapeToolResults` / `shapeToolCalls`。
+4. `lib/compact/overflow.mjs`：`terminated` / `fetch failed` 归入暂时性失败。
+5. `index.js`：4 个 volatile 配置——`summaryToolResultChars`（2000）、`summaryToolCallArgChars`（800）、
+   `summaryTextChars`（0 = 不裁剪人写文本）、`summaryKeepRecentMessages`（6）。
+6. **新增 `scripts/audit-compaction.mjs`**：全库会话取证（失败聚类 / 残留锁检测）。
+   **坑**：DSH 的 `session.v4.jsonl.zstd` 是**逐帧追加**的，`zstdDecompressSync` 只解第一帧，
+   必须按帧魔数 `28 B5 2F FD` 切开后逐帧解压。
+7. **新增 `test/compact-quality.test.mjs`**（21 条）。
+
+**验证**：`node --test` 548 条 → 537 pass / 0 fail / 11 cancelled。11 条 cancelled 是**改动前
+就存在**的基线问题（`test/compact-summary-retry.test.mjs` 自身的事件循环缺陷：
+`Promise resolution is still pending but the event loop has already resolved`），与本次改动无关。
+
+写测试时抓到并修复了自己的两个真实缺陷：① 信号行判据用裸词 `line|seq|commit|sha` 会匹配
+噪音行、吃光信号预算；② 阈值写 `0` 被 `Math.max(64, …)` 悄悄钳成「截到 64 字符」——
+那会制造「配了不裁剪、实际把关键上下文砍没了」的最坏失败，现在统一按「不裁剪」处理。
+
 ## 1.44.1 — 2026-12-10
 
 ### 可观测性 + 一处竞态：超时是否生效、触发几次、最近一次是谁

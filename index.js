@@ -55,6 +55,12 @@ import { createCompactionDriver, defaultCompactJournalPath, installEagerSummariz
 import { installCompactionReasoningEffort } from './lib/compact/summary-effort.mjs';
 import { readOption } from './lib/compact/options.mjs';
 import {
+  DEFAULT_KEEP_RECENT_MESSAGES,
+  DEFAULT_TEXT_CHARS,
+  DEFAULT_TOOL_CALL_ARG_CHARS,
+  DEFAULT_TOOL_RESULT_CHARS,
+} from './lib/compact/shape.mjs';
+import {
   createTimeoutDiagnostics,
   FIRST_BYTE_TIMEOUT_MS,
   IDLE_TIMEOUT_MS,
@@ -132,6 +138,18 @@ export const Config = z.object({
   // `retryPolicy` 决定（见 `lib/llm/timeouts.mjs` 的模块注释）。
   streamFirstByteTimeoutMs: z.number().default(FIRST_BYTE_TIMEOUT_MS).volatile(),
   streamIdleTimeoutMs: z.number().default(IDLE_TIMEOUT_MS).volatile(),
+  // 1.45.0：摘要输入瘦身（`lib/compact/shape.mjs`）。
+  //
+  // 压缩前把信息密度最低的两类内容降采样：tool result 正文与 tool-call `arguments`
+  // （整份文件内容、整段脚本、构建日志）。它们原样进入摘要会挤占预算，把真正承载
+  // 意图的对话文本挤出摘要范围（无关内容保留 + 关键上下文丢失）。
+  //
+  // 四个阈值都是「超过才降采样」，短内容完全不受影响；最近 `keepRecentMessages`
+  // 条消息**永不瘦身**（当前回合的现场）。设 0 = 关闭该类内容的瘦身。
+  summaryToolResultChars: z.number().default(DEFAULT_TOOL_RESULT_CHARS).volatile(),
+  summaryToolCallArgChars: z.number().default(DEFAULT_TOOL_CALL_ARG_CHARS).volatile(),
+  summaryTextChars: z.number().default(DEFAULT_TEXT_CHARS).volatile(),
+  summaryKeepRecentMessages: z.number().default(DEFAULT_KEEP_RECENT_MESSAGES).volatile(),
 });
 
 export { BUILD };
@@ -218,6 +236,22 @@ export function apply(ctx, config) {
     readTierRatios,
     // 1.42.0：分块摘要的段 effort 同样走这个配置（默认 low；inherit 恢复旧行为）。
     readSummaryEffort: () => readOption(config, 'summaryReasoningEffort', 'low'),
+    // 1.45.0：摘要输入瘦身阈值（volatile：设置页/profile patch 改了立即生效）。
+    // `0` 表示关闭该类瘦身（driver 读到非正数时按 undefined 传给 shape，由 shape 决定
+    // 是否降采样——这里显式把 0 映射成一个极大值，等价于「不截断」）。
+    readShape: () => {
+      const read = (key, fallback) => {
+        const value = readOption(config, key, fallback);
+        if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+        return value > 0 ? value : Number.MAX_SAFE_INTEGER;
+      };
+      return {
+        toolResultChars: read('summaryToolResultChars', DEFAULT_TOOL_RESULT_CHARS),
+        toolCallArgChars: read('summaryToolCallArgChars', DEFAULT_TOOL_CALL_ARG_CHARS),
+        textChars: read('summaryTextChars', DEFAULT_TEXT_CHARS),
+        keepRecentMessages: Math.max(0, Number(readOption(config, 'summaryKeepRecentMessages', DEFAULT_KEEP_RECENT_MESSAGES)) || 0),
+      };
+    },
     logger: ctx.logger,
     // 1.41.4：压缩诊断日志（低频率、带轮转；写盘失败自动禁用，不影响主流程）。
     journalPath: defaultCompactJournalPath(),

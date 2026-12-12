@@ -1,29 +1,34 @@
 /**
- * 四条 webServer 路由的注册与实际准入回归（目标运行时：DSH 0.2.2-rc.5）。
+ * 四条 webServer 路由的注册与 handler 边界回归（目标运行时：DSH 0.3.0-rc.1）。
  *
- * ## rc.5 的事实（5.6.3 起按它改写；旧注释描述的是 master 基线）
+ * ## rc.1 的事实（本次适配按它改写）
  *
- * rc.5 的 `WebRoute` 只有 `kind` / `path` / `handler` 三个字段
- * （`packages/host/webserver/src/index.ts:52`），`register()` 只做 `table.set(path, route)`
- * （同文件 :445）——**没有路由级 `auth` 字段，也不会在进入 handler 之前拒掉请求**。
- * 路由级 `auth: 'anonymous' | 'required'`、`webserver/authorize` 事件与 `503` 只存在于
- * master 基线，rc.3 / rc.5 都没有；旧版写在 route 对象上的 `auth` 键会被 rc.5 静默忽略
- * （本次已删除）。
+ * rc.1 的 `WebRoute` 是 `{ kind, path, handler(req, res, peer?), auth? }`
+ * （`packages/host/webserver/src/index.ts`），`auth` 缺省即 `'required'`：
+ * 每个命名路由在**调用 handler 之前**先跑 `authorize()`，被拒时由服务器自己写
+ * `401 / 403 / 503`，handler 根本不会执行（`index.ts` 的 `authorize(...)` →
+ * `admission.kind === 'deny'` → `res.end(...)`）。准入的 Peer 作为第三个参数传进
+ * handler。
  *
- * 四份注册各自的真实准入边界因此是：
+ * 因此 **handler 里不再调 `connection.admit(req)`**：rc.1 的
+ * `Connection#admit` 会去读调用方上下文的 `connection.authentication`，没有
+ * inject 它时 Cordis 直接抛
+ * `cannot get property "connection.authentication" without inject`
+ * —— 这正是迁移前四条 RPC 全部 500 `admission failed` 的原因。
+ *
+ * 四份注册各自的真实准入边界是：
  * - 公开分享页 `GET|HEAD /share/<token>`：只看 URL 里的随机 token（24 字节，不可枚举、
- *   可撤销、每次现读日志），不认 Peer 身份 —— 这正是"分享链接谁拿到谁能开"的语义；
- * - 三条 RPC 通道（分享 / 中断重试 / 上下文）：唯一准入是 **handler 内的
- *   `connection.admit(req)`**。`PeerAdmission = { peer } | { rejection: 401 | 403 }`
- *   （`packages/client/connection/src/rpc.ts:119`，**没有 503**），拒绝时 handler 原样写
- *   状态码并直接返回。
+ *   可撤销、每次现读日志），**显式 `auth: 'anonymous'`** —— 用户点开的分享链接不可能带
+ *   登录凭据；
+ * - 三条 RPC 通道（分享 / 中断重试 / 侧边提问 / 上下文）：**不写 `auth`**，靠缺省的
+ *   `'required'` 前置认证。未准入的请求到不了 handler。
  *
- * ⚠️ **不能因为 rc.5 没有路由级 auth 就删掉 admit**：那是这三条通道唯一的准入。
- *
- * 本文件钉住两件事（断言都必须能在"改坏"时真的失败）：
- * 1. 四条路由注册出来都没有 `auth` 键（防止把 master-only 字段再写回来）；
- * 2. 三条 RPC 的 handler 仍以 `connection.admit` 为准入：拒绝 → 写状态码且不进业务；
- *    放行 → 才走到业务。
+ * 本文件钉住三件事（断言都必须能在"改坏"时真的失败）：
+ * 1. 四条路由注册出来：公开分享页显式 `anonymous`，三条 RPC **没有** `auth` 键
+ *    （写了就变成显式规则，容易把 `required` 误写成 `anonymous` 而裸奔）；
+ * 2. 三条 RPC 的 handler **不再自己调 `connection.admit`**：mock 的 `connection.admit`
+ *    一旦被调用就让用例失败（回归 "cannot get property" 那类缺陷）；
+ * 3. handler 在"已被服务器准入"的前提下正常跑完业务，信封形状不变。
  *
  * @module dsh-session-enhance/test/routes
  */
@@ -44,18 +49,23 @@ const RETRY_RPC = '/dsh-session-enhance-retry';
 const CONTEXT_RPC = '/dsh-session-enhance-context';
 
 /**
- * 造一个 mock 插件上下文：`webServer.register` 只记录路由，`connection.admit` 可注入。
+ * 造一个 mock 插件上下文：`webServer.register` 只记录路由。
  *
- * @param {{ admit?: (req?: any) => { peer?: any, rejection?: 401 | 403 } }} [options] - `connection.admit` 的返回值。
- * @returns {{ ctx: any, routes: any[] }} mock 环境与注册到的路由。
+ * `connection.admit` 故意做成**一调就抛**：rc.1 起 handler 里不该再调它
+ * （真实运行时那句话是 `cannot get property "connection.authentication" without inject`）。
+ *
+ * @returns {{ ctx: any, routes: any[], admitCalls: { count: number } }} mock 环境。
  */
-function makeCtx(options = {}) {
-  const admit = options.admit ?? (() => ({ peer: {} }));
+function makeCtx() {
   const routes = [];
+  const admitCalls = { count: 0 };
   const services = {
     connection: {
-      admit: (req) => admit(req),
-      // 旧版逃生口：webServer.register 可用时绝不该走到这里。
+      admit: () => {
+        admitCalls.count += 1;
+        throw new Error('cannot get property "connection.authentication" without inject');
+      },
+      // 逃生口：webServer.register 可用时绝不该走到这里。
       rpc: {
         handle: () => {
           throw new Error('rpc.handle fallback must not be used when webServer.register works');
@@ -84,7 +94,7 @@ function makeCtx(options = {}) {
       return () => {};
     },
   };
-  return { ctx, routes };
+  return { ctx, routes, admitCalls };
 }
 
 /**
@@ -192,11 +202,10 @@ function fakeRequest(options = {}) {
 /**
  * 挂上公开分享页路由。
  *
- * @param {{ admit?: (req?: any) => any }} [options] - 注入的准入结果（分享页自己不调 admit）。
  * @returns {{ env: any, route: any }} 环境与路由。
  */
-function mountSharePage(options = {}) {
-  const env = makeCtx(options);
+function mountSharePage() {
+  const env = makeCtx();
   mountShareRoutes(env.ctx, {
     store: {
       get: (token) =>
@@ -214,11 +223,10 @@ function mountSharePage(options = {}) {
 /**
  * 挂上「分享创建 / 查询 / 撤销」RPC 通道，并给业务路径装上计数器。
  *
- * @param {{ admit?: (req?: any) => any }} [options] - 注入的准入结果。
  * @returns {{ env: any, route: any, business: { calls: number } }} 环境、路由与业务计数。
  */
-function mountShareRpcEnv(options = {}) {
-  const env = makeCtx(options);
+function mountShareRpcEnv() {
+  const env = makeCtx();
   const business = { calls: 0 };
   mountShareRpc(env.ctx, {
     store: {
@@ -245,11 +253,10 @@ function mountShareRpcEnv(options = {}) {
 /**
  * 挂上「中断重试」RPC 通道，并给业务 handler 装上计数器。
  *
- * @param {{ admit?: (req?: any) => any }} [options] - 注入的准入结果。
  * @returns {{ env: any, route: any, business: { calls: number } }} 环境、路由与业务计数。
  */
-function mountRetryEnv(options = {}) {
-  const env = makeCtx(options);
+function mountRetryEnv() {
+  const env = makeCtx();
   const business = { calls: 0 };
   installRetryChannel(env.ctx, async () => {
     business.calls += 1;
@@ -261,11 +268,10 @@ function mountRetryEnv(options = {}) {
 /**
  * 挂上「上下文用量 / 手动压缩」RPC 通道，并给业务 handler 装上计数器。
  *
- * @param {{ admit?: (req?: any) => any }} [options] - 注入的准入结果。
  * @returns {{ env: any, route: any, business: { calls: number } }} 环境、路由与业务计数。
  */
-function mountContextEnv(options = {}) {
-  const env = makeCtx(options);
+function mountContextEnv() {
+  const env = makeCtx();
   const business = { calls: 0 };
   installContextChannel(env.ctx, async () => {
     business.calls += 1;
@@ -274,7 +280,7 @@ function mountContextEnv(options = {}) {
   return { env, route: onlyRoute(env, CONTEXT_RPC), business };
 }
 
-test('四条路由都注册成功，且注册对象里没有 rc.5 不存在的 auth 字段', () => {
+test('四条路由都注册成功；公开分享页显式 anonymous，三条 RPC 用缺省的 required', () => {
   const routes = [
     mountSharePage().route,
     mountShareRpcEnv().route,
@@ -288,14 +294,16 @@ test('四条路由都注册成功，且注册对象里没有 rc.5 不存在的 a
   );
   for (const route of routes) {
     assert.equal(route.kind, 'prefix', `${route.path} 应是 prefix 路由`);
+  }
+  // 公开分享页：用户点开的链接不可能带凭据，必须显式 anonymous（缺省 required 会 503）。
+  assert.equal(routes[0].auth, 'anonymous', '公开分享页必须显式 auth: anonymous');
+  for (const route of routes.slice(1)) {
     assert.equal(
       Object.hasOwn(route, 'auth'),
       false,
-      `${route.path} 不应带 auth：rc.5 的 WebRoute 只有 kind/path/handler，该字段是 master-only`,
+      `${route.path} 不应写 auth：缺省的 required 就是前置认证，写显式规则容易误写成 anonymous`,
     );
     assert.equal(route.auth, undefined, `${route.path} 的 route.auth 应为 undefined`);
-    // rc.5 的 WebRoute 就这三个字段；多出来的键（如旧版 auth）只会被 register() 静默忽略。
-    assert.deepEqual(Object.keys(route).sort(), ['handler', 'kind', 'path']);
   }
 });
 
@@ -317,43 +325,40 @@ test('分享页 handler 自身仍只认 token：未知 token 404、非 GET/HEAD 
   assert.equal(ok.headers['cache-control'], 'no-store');
 });
 
-test('三条 RPC 路由：connection.admit 拒绝时写回状态码，且不进入业务', async () => {
-  // rc.5 的 PeerAdmission 只有 401 / 403 两种拒绝（没有 503）。
-  for (const rejection of [401, 403]) {
-    const share = mountShareRpcEnv({ admit: () => ({ rejection }) });
-    const shareRes = fakeResponse();
-    await share.route.handler(
-      fakeRequest({
-        url: SHARE_RPC,
-        body: JSON.stringify({ type: 'client-request', rpcId: 'r1', method: 'share.status', payload: { sessionId: SESSION_ID } }),
-      }),
-      shareRes,
-    );
-    assert.equal(shareRes.status, rejection, '分享通道应原样写回 admit 的拒绝状态码');
-    assert.equal(share.business.calls, 0, '拒绝时不得进入分享业务（否则未认证请求能创建/读取分享）');
+test('三条 RPC 的 handler 不再自己调 connection.admit（rc.1 会抛 cannot get property）', async () => {
+  const share = mountShareRpcEnv();
+  const shareRes = fakeResponse();
+  await share.route.handler(
+    fakeRequest({
+      url: SHARE_RPC,
+      body: JSON.stringify({ type: 'client-request', rpcId: 'r1', method: 'share.status', payload: { sessionId: SESSION_ID } }),
+    }),
+    shareRes,
+  );
+  assert.equal(shareRes.status, 200, '前端已准入时 handler 应正常应答，而不是 500 admission failed');
+  assert.equal(share.env.admitCalls.count, 0, '分享通道不得在 handler 里调 connection.admit');
 
-    const retry = mountRetryEnv({ admit: () => ({ rejection }) });
-    const retryRes = fakeResponse();
-    await retry.route.handler(
-      fakeRequest({ url: `${RETRY_RPC}/pending`, body: JSON.stringify({ rpcId: 'r2', method: 'pending', payload: {} }) }),
-      retryRes,
-    );
-    assert.equal(retryRes.status, rejection, '中断重试通道应原样写回拒绝状态码');
-    assert.equal(retry.business.calls, 0, '拒绝时不得进入重试业务');
+  const retry = mountRetryEnv();
+  const retryRes = fakeResponse();
+  await retry.route.handler(
+    fakeRequest({ url: `${RETRY_RPC}/pending`, body: JSON.stringify({ rpcId: 'r2', method: 'pending', payload: {} }) }),
+    retryRes,
+  );
+  assert.equal(retryRes.status, 200);
+  assert.equal(retry.env.admitCalls.count, 0, '中断重试通道不得在 handler 里调 connection.admit');
 
-    const context = mountContextEnv({ admit: () => ({ rejection }) });
-    const contextRes = fakeResponse();
-    await context.route.handler(
-      fakeRequest({ url: `${CONTEXT_RPC}/get`, body: JSON.stringify({ rpcId: 'r3', method: 'get', payload: {} }) }),
-      contextRes,
-    );
-    assert.equal(contextRes.status, rejection, '上下文通道应原样写回拒绝状态码');
-    assert.equal(context.business.calls, 0, '拒绝时不得进入压缩业务');
-  }
+  const context = mountContextEnv();
+  const contextRes = fakeResponse();
+  await context.route.handler(
+    fakeRequest({ url: `${CONTEXT_RPC}/get`, body: JSON.stringify({ rpcId: 'r3', method: 'get', payload: {} }) }),
+    contextRes,
+  );
+  assert.equal(contextRes.status, 200);
+  assert.equal(context.env.admitCalls.count, 0, '上下文通道不得在 handler 里调 connection.admit');
 });
 
-test('三条 RPC 路由：connection.admit 放行后才进入业务（用业务真的跑了做证据）', async () => {
-  const share = mountShareRpcEnv({ admit: () => ({ peer: {} }) });
+test('三条 RPC 已准入时进入业务并保持官方信封形状', async () => {
+  const share = mountShareRpcEnv();
   const shareRes = fakeResponse();
   await share.route.handler(
     fakeRequest({
@@ -363,34 +368,42 @@ test('三条 RPC 路由：connection.admit 放行后才进入业务（用业务�
     shareRes,
   );
   assert.equal(shareRes.status, 200);
-  assert.equal(share.business.calls, 1, '放行后应执行 share.status 业务');
+  assert.equal(share.business.calls, 1, '应执行 share.status 业务');
   const shareBody = JSON.parse(shareRes.body);
   assert.equal(shareBody.type, 'server-response');
   assert.equal(shareBody.rpcId, 'r1');
   assert.equal(shareBody.result.ok, true);
   assert.deepEqual(shareBody.result.value.shares, []);
 
-  const retry = mountRetryEnv({ admit: () => ({ peer: {} }) });
+  const retry = mountRetryEnv();
   const retryRes = fakeResponse();
   await retry.route.handler(
     fakeRequest({ url: `${RETRY_RPC}/pending`, body: JSON.stringify({ rpcId: 'r2', method: 'pending', payload: {} }) }),
     retryRes,
   );
   assert.equal(retryRes.status, 200);
-  assert.equal(retry.business.calls, 1, '放行后应执行重试业务');
+  assert.equal(retry.business.calls, 1, '应执行重试业务');
   const retryBody = JSON.parse(retryRes.body);
   assert.equal(retryBody.type, 'server-response');
   assert.equal(retryBody.result.ok, true);
 
-  const context = mountContextEnv({ admit: () => ({ peer: {} }) });
+  const context = mountContextEnv();
   const contextRes = fakeResponse();
   await context.route.handler(
     fakeRequest({ url: `${CONTEXT_RPC}/get`, body: JSON.stringify({ rpcId: 'r3', method: 'get', payload: {} }) }),
     contextRes,
   );
   assert.equal(contextRes.status, 200);
-  assert.equal(context.business.calls, 1, '放行后应执行上下文业务');
+  assert.equal(context.business.calls, 1, '应执行上下文业务');
   const contextBody = JSON.parse(contextRes.body);
   assert.equal(contextBody.type, 'server-response');
   assert.equal(contextBody.result.ok, true);
+});
+
+test('非 POST 的 RPC 请求仍被 handler 自己挡掉（404），不读 body', async () => {
+  const context = mountContextEnv();
+  const res = fakeResponse();
+  await context.route.handler(fakeRequest({ method: 'GET', url: `${CONTEXT_RPC}/get` }), res);
+  assert.equal(res.status, 404);
+  assert.equal(context.business.calls, 0, '非 POST 不得进入业务');
 });

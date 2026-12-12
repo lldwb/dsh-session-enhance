@@ -434,7 +434,7 @@ test('installContextChannel：注册 prefix 路由并回传标准 server-respons
   env.runCleanups();
 });
 
-test('installContextChannel：非 POST 404、认证拒绝透传状态码', async () => {
+test('installContextChannel：非 POST 404；handler 不再自己调 connection.admit', async () => {
   const env = makeCtx({ agent, pressure: {} });
   installContextChannel(env.ctx, createContextHandler({ ctx: env.ctx }));
   const route = env.routes.find((item) => item.path === CONTEXT_RPC_CHANNEL);
@@ -443,13 +443,23 @@ test('installContextChannel：非 POST 404、认证拒绝透传状态码', async
   await route.handler(makeRequest({}, { method: 'GET' }), getRes);
   assert.equal(getRes.statusCode, 404);
 
-  const rejecting = makeCtx({ agent, pressure: {}, admit: () => ({ rejection: 401 }) });
-  installContextChannel(rejecting.ctx, createContextHandler({ ctx: rejecting.ctx }));
-  const rejectRoute = rejecting.routes.find((item) => item.path === CONTEXT_RPC_CHANNEL);
-  const rejectRes = makeResponse();
-  await rejectRoute.handler(makeRequest({}), rejectRes);
-  assert.equal(rejectRes.statusCode, 401);
-  rejecting.runCleanups();
+  // rc.1：鉴权在 webServer 前置完成，handler 里再调 `connection.admit` 会抛
+  // `cannot get property "connection.authentication" without inject`。
+  // 所以这里把 admit 做成「一调就抛」，正常请求必须仍然 200。
+  const probe = makeCtx({
+    agent,
+    pressure: {},
+    admit: () => {
+      throw new Error('cannot get property "connection.authentication" without inject');
+    },
+  });
+  installContextChannel(probe.ctx, createContextHandler({ ctx: probe.ctx }));
+  const probeRoute = probe.routes.find((item) => item.path === CONTEXT_RPC_CHANNEL);
+  const probeRes = makeResponse();
+  await probeRoute.handler(makeRequest({ type: 'client-request', rpcId: 'r2', method: 'get', payload: { sessionId: 's1' } }), probeRes);
+  assert.equal(probeRes.statusCode, 200, '前端已准入的请求必须正常应答，不能因 handler 内 admit 抛错而 500');
+  assert.equal(JSON.parse(probeRes.body).result.ok, true);
+  probe.runCleanups();
   env.runCleanups();
 });
 

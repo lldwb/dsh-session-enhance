@@ -3,6 +3,46 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.45.8 — 2026-12-13
+
+### 适配 DSH 0.3.0-rc.1：四类 RPC 通道的前置认证 + 公开分享页放行
+
+**兼容破坏（用户可见）**：在 0.3.0-rc.1 上，这个插件的**四个浏览器半功能全部失效**——
+分享按钮点「创建分享链接」报错、中断重试按钮变隐藏占位、谷峰开关显示「高峰 —」且不可用、
+侧边提问探针失败、官方「上下文已用」面板里的压缩动作也被判成「当前部署未启用压缩插件」。
+
+**根因（运行时源码 + 真机探针）**：0.3.0-rc.1 把 Web 路由的鉴权改成**前置认证**——
+`WebRoute` 新增 `auth?: WebAuthenticationRule`，缺省即 `'required'`，由 `webServer` 在
+**调用 handler 之前**跑 `authorize()`，未准入的请求直接 401 / 403 / 503，并把准入的
+`PeerScope` 作为 handler 第三个参数传入。本插件四条 RPC 仍按旧模型在 handler 内部调
+`connection.admit(req)`，而 rc.1 的 `Connection#admit` 需要读调用方上下文的
+`connection.authentication`；插件没 inject 这个子服务，Cordis 直接抛
+`cannot get property "connection.authentication" without inject`，被插件自己的
+`catch` 吞成 `HTTP 500 admission failed`，浏览器半于是把每条通道都判成「不可用」。
+同一轮还发现**公开分享页**在 rc.1 会被缺省的 `required` 拒成 503——分享链接本来就不带凭据。
+
+**改动**：
+
+- 四条 RPC 通道（`lib/rpc.mjs`、`lib/retry/rpc.mjs`、`lib/offpeak/rpc.mjs`、
+  `lib/sideask/rpc.mjs`、`lib/context/host.mjs`）**删掉 handler 内的
+  `connection.admit(req)`**，改由 webServer 的前置认证负责（缺省 `required` 正是需要的语义），
+  拒绝分支整段移除；`POST` 方法检查等 handler 自身边界保持不变。
+- 公开分享页（`lib/public.mjs`）显式 `auth: 'anonymous'`：准入边界是 URL 里 24 字节随机
+  token，不是 Peer 凭据；不写就是缺省 `required` → 503，分享链接对外失效。
+- 注释同步改写（旧注释还在解释「rc.5 没有路由级 auth」这类已过期事实）。
+
+**验证**：`node --test "test/**/*.test.mjs"` 557 项全绿（`test/routes.test.mjs` 按新语义
+重写：公开页 `anonymous`、三条 RPC 不写 `auth`、handler 不得调 `admit`；`test/context.test.mjs`
+与 `test/offpeak-rpc.test.mjs` 把 mock 的 `admit` 改成「一调就抛」，放行路径必须仍然 200）。
+真实 Loader（0.3.0-rc.1）web 沙箱：五个 `session_*` 工具在 headless 沙箱里真实执行并回读；
+web 沙箱里 `context` 通道 `diag` 返回 `llmTimeouts.mode = "adapter"`、`summarizerPatched = 1`、
+`guardedEngines = 3`；点「压缩」跑出真实 `compaction/start` → `compaction/summary` →
+`compaction/end`（无 error，journal `manual-done` 2.8 秒 / 4 项）；分享对话框创建出真实链接，
+**不带任何凭据**请求返回 200 并渲染只读页；谷峰开关从占位「高峰 —」变成真实相位「空闲 32h25m」。
+
+**用户动作**：升级插件后按 §5.1 让新代码生效——Host 半需**重启 DSH**；只用新界面时可 F12 重载
+渲染进程。旧的 rc.5 及更早运行时不再兼容（已按上游语义前移鉴权，不回退双写）。
+
 ## 1.45.7 — 2026-12-10
 
 ### 单次摘要的「不可恢复失败」不再静默：写 journal + 进 diag

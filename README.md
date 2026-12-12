@@ -5,7 +5,7 @@
 给谁用：在 DSH（DeepSeek Harness）里跑长任务、需要复盘历史会话、需要把会话发给别人看、或想让会话只在空闲时段跑的人。
 
 - 仓库：<https://github.com/lldwb/dsh-session-enhance>（公开，MIT）
-- 要求：Node ≥ 20；在 DSH 0.2.2 系列（0.2.2-rc.5）上验证
+- 要求：Node ≥ 20；面向当前 DSH 的 0.3 系列运行时
 - 变更历史见 [CHANGELOG.md](CHANGELOG.md)
 
 ## 加载方式

@@ -150,8 +150,14 @@ test('未知端点 → UNKNOWN_METHOD；sessionId 首尾空白被 trim', async (
 function createChannelFixture(options = {}) {
   const responses = [];
   const calls = [];
+  const state = { admitCalls: 0 };
   const connection = {
-    admit: (req) => req.admission ?? {},
+    // rc.1 起 handler 里不该再调它：真实运行时这句话是
+    // `cannot get property "connection.authentication" without inject`。
+    admit: () => {
+      state.admitCalls += 1;
+      throw new Error('cannot get property "connection.authentication" without inject');
+    },
     rpc: { handle: (channel, fn) => { calls.push({ channel, fn }); } },
   };
   const webServer = {
@@ -210,31 +216,31 @@ function createChannelFixture(options = {}) {
     responses.push(captured);
     return captured;
   }
-  return { ctx, calls, connection, responses, request };
+  return { ctx, calls, connection, responses, request, get admitCalls() { return state.admitCalls; } };
 }
 
-test('安装器：注册 prefix 路由（kind/path），并走 connection.admit 认证', async () => {
+test('安装器：注册 prefix 路由（kind/path），handler 不再自己调 connection.admit', async () => {
   const fixture = createChannelFixture();
   const controller = createFakeController();
   installOffpeakChannel(fixture.ctx, createOffpeakHandler({ controller }));
   const route = fixture.calls.find((call) => call.route)?.route;
   assert.equal(route.kind, 'prefix');
   assert.equal(route.path, OFFPEAK_RPC_CHANNEL);
+  // 不写 auth：缺省的 required 就是前置认证（写了反而容易误写成 anonymous）。
+  assert.equal(route.auth, undefined);
 
   // 非 POST → 404
   const get = await fixture.request({ method: 'GET' });
   assert.equal(get.status, 404);
 
-  // admission 拒绝 → 透传状态码（不能当成功）
-  const rejected = await fixture.request({ admission: { rejection: 401 } });
-  assert.equal(rejected.status, 401);
-  assert.equal(rejected.body, 'rejected');
-
-  // 正常信封：{type:'server-response', rpcId, result}
+  // rc.1：鉴权在 webServer 前置完成；handler 里再调 admit 会抛
+  // `cannot get property "connection.authentication" without inject`。
+  // 夹具的 admit 一调就让用例失败，正常请求必须仍然 200。
   const ok = await fixture.request({
     body: JSON.stringify({ type: 'client-request', rpcId: 'r1', method: 'status', payload: { sessionId: 's1' } }),
   });
   assert.equal(ok.status, 200);
+  assert.equal(fixture.admitCalls, 0, 'offpeak 通道不得在 handler 里调 connection.admit');
   assert.equal(ok.headers['content-type'], 'application/json');
   const envelope = JSON.parse(ok.body);
   assert.equal(envelope.type, 'server-response');

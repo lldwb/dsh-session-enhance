@@ -417,6 +417,90 @@ test('1.45.4：Cordis 代理下重复 ensureSummarizer 只装一次，不再叠 
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('1.45.11：Cordis 代理下重复 pre-step 只装一层自动压缩仲裁器，compactIfNeeded 不会栈溢出', async () => {
+  const { createCompactionDriver } = await import('../lib/compact/host.mjs');
+  let officialCalls = 0;
+  const base = {
+    compactIfNeeded: async () => {
+      officialCalls += 1;
+      return { shadowedSeqs: [1], shadowedTokenCount: 1 };
+    },
+  };
+  const services = {
+    agentPresets: {
+      serviceFor: (_agent, name) => (name === 'compaction' ? cordisLikeService(base) : services[name]),
+    },
+    compaction: cordisLikeService(base),
+  };
+  const ctx = {
+    get: (name) => services[name],
+    on: () => () => {},
+    effect: (factory) => { factory(); return () => {}; },
+    logger: { info() {}, warn() {}, debug() {} },
+  };
+  const agent = makeAgent('s-auto-guard-idempotent');
+  const driver = createCompactionDriver({
+    ctx,
+    readAutoCompact: () => false,
+    logger: ctx.logger,
+  });
+
+  // 真实频率：agent/pre-step 每一步都调用 guardForAgent，而 Cordis 每次属性访问
+  // 都是新的 Proxy。旧实现按 WeakSet(engine) 去重永远不命中，3500 次后调用
+  // compactIfNeeded 会沿 wrapper 链递归到 RangeError: Maximum call stack size exceeded。
+  for (let index = 0; index < 3_500; index += 1) {
+    await driver.onPreStep({ agent, signal: { aborted: true } }, async () => undefined);
+  }
+
+  assert.equal(driver.diag().guardedEngines, 1, '同一引擎只能安装一层自动压缩仲裁器');
+  const result = await cordisLikeService(base).compactIfNeeded(agent, 'pressure', { aborted: false });
+  assert.deepEqual(result, { shadowedSeqs: [1], shadowedTokenCount: 1 });
+  assert.equal(officialCalls, 1, '关闭自动压缩时外部 pressure 调用应原样转发到官方一次');
+});
+
+test('1.45.11：热载后旧模块实例的自动压缩仲裁器被丢弃并从官方重装', async () => {
+  const { createCompactionDriver } = await import('../lib/compact/host.mjs');
+  let officialCalls = 0;
+  const engine = Object.create({
+    compactIfNeeded: async function official() {
+      officialCalls += 1;
+      return { shadowedSeqs: [1], shadowedTokenCount: 1 };
+    },
+  });
+  // 模拟上一个模块实例装的仲裁器：有 MARK 标记，但实例令牌是别人的。
+  const staleWrapper = async function guardedCompactIfNeeded() {
+    throw new Error('stale auto guard wrapper must not be called');
+  };
+  staleWrapper[Symbol.for('dsh-session-enhance.auto-compaction-guard')] = true;
+  staleWrapper[Symbol.for('dsh-session-enhance.auto-compaction-guard-instance')] = { token: 'previous-module' };
+  engine.compactIfNeeded = staleWrapper;
+
+  const services = {
+    agentPresets: {
+      serviceFor: (_agent, name) => (name === 'compaction' ? cordisLikeService(engine) : undefined),
+    },
+    compaction: cordisLikeService(engine),
+  };
+  const ctx = {
+    get: (name) => services[name],
+    on: () => () => {},
+    effect: (factory) => { factory(); return () => {}; },
+    logger: { info() {}, warn() {}, debug() {} },
+  };
+  const agent = makeAgent('s-auto-guard-hmr');
+  const driver = createCompactionDriver({
+    ctx,
+    readAutoCompact: () => false,
+    logger: ctx.logger,
+  });
+
+  await driver.onPreStep({ agent, signal: { aborted: true } }, async () => undefined);
+  const result = await cordisLikeService(engine).compactIfNeeded(agent, 'pressure', { aborted: false });
+  assert.deepEqual(result, { shadowedSeqs: [1], shadowedTokenCount: 1 });
+  assert.equal(officialCalls, 1, '必须回落到官方方法再装一层，不能调用或叠在旧 wrapper 上');
+  assert.equal(driver.diag().guardedEngines, 1);
+});
+
 test('1.45.4：热载自愈——旧版无标记 wrapper 会被删掉，回落到官方实现重新安装', async () => {
   const { createCompactionDriver } = await import('../lib/compact/host.mjs');
 

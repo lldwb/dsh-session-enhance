@@ -3,6 +3,25 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.45.11 — 2026-12-16
+
+### 修复自动压缩仲裁器在 Cordis 代理下重复包 wrapper 导致 `compactIfNeeded` 栈溢出
+
+**现象**（会话 `7dc5a147-30ba-4338-96de-e0b837cd2b9f`，`rules-lead` 小组长，13 回合 / 739 次工具调用 / 约 5.6 小时）：上下文于 19:37 达到 80% 阈值（801,014 tokens）后，分级自动压缩 L2 共触发 **7 次**，每次都在 16–25ms 内失败并记 `l2-failed: Maximum call stack size exceeded`（`stackOverflow: true`）；`agent/request-error` 的溢出恢复 L3 在 22:07 超限后尝试 2 次，也在 2ms 内以同一错误失败。期间日志没有任何 `compaction/start`——说明异常发生在真正开始压缩事务之前。上下文无人压缩，22:07 最后一步已用到 1,012,932 tokens（配置 `contextWindow: 1,000,000`），下一步被上游 400 `CONTEXT_WINDOW_EXCEEDED` 拒绝；profile 的 `sub2api.retryPolicy.mode: always` 又把该确定性错误重试 99 次（98 次 `CONTEXT_WINDOW_EXCEEDED` + 1 次 `ECONNRESET`），直到用户 34 分钟后手动中止并执行 `/compact`。手动压缩走 `compactNow()`，不经过 `compactIfNeeded` 包装，因而能正常完成（单次摘要超时后经分块摘要在 5m55s 内压掉 1363 条 / 约 683,032 tokens）。
+
+**根因**：`installAutoGuard` 用 `WeakSet(guardedEngines)` 按对象身份去重 `compactIfNeeded` 包装，而 Cordis 的 service 每次属性访问都会返回新的 Proxy（`createTraceable` / `createShadowMethod`），`WeakSet.has(engine)` 永远不命中；`agent/pre-step` 每一步都调 `guardForAgent` → `installAutoGuard`，于是同一个引擎被反复包成 `official ← guarded_1 ← … ← guarded_N` 的链，攒到几千层后调用即 `RangeError: Maximum call stack size exceeded`。这与 1.45.4 修过的 `installChunkedSummarizer`（`summarize` wrapper 叠加）是同一个 Cordis Proxy 坑，但当时只修了摘要 wrapper，`installAutoGuard` 漏改。
+
+**改动**：
+
+- `lib/compact/host.mjs` 的 `installAutoGuard`：改用跨代理可读的 `Symbol.for('dsh-session-enhance.auto-compaction-guard')` 函数标记去重，并用 `Symbol.for('dsh-session-enhance.auto-compaction-guard-instance')` + 模块级 `MODULE_INSTANCE` 识别并丢弃 HMR 前旧模块实例留下的 wrapper 链（删 own property 回落原型后重装）；移除失效的 `guardedEngines` WeakSet，`guardRestorers` 不再随 pre-step 无限增长。
+- `test/compact-quality.test.mjs` 新增 2 条回归：① 用 Cordis 同款代理模拟「每次访问都是新 Proxy」，重复 3500 次 `onPreStep` 后断言 `guardedEngines === 1` 且 `compactIfNeeded` 正常转发；② 模拟上一个模块实例遗留的 `guardedCompactIfNeeded` wrapper，断言被丢弃并从官方方法重装。
+- 本次不改 provider 重试策略（`mode: always` 对确定性 400 的 99 次重试是放大器，不是根因）。
+
+**验证**：
+
+- 反证：修复前用同一 Cordis 代理 mock 跑 `onPreStep`，3000 次后调用 `compactIfNeeded` 复现 `RangeError: Maximum call stack size exceeded`，`diag.guardedEngines` 涨到 3001；修复后 3000 / 5000 / 8000 / 12000 次均正常，`guardedEngines` 恒为 1。
+- `node --test test/compact-quality.test.mjs`：26/26 通过（含新增 2 条）。
+
 ## 1.45.10 — 2026-12-16
 
 ### 自述文件只描述当前版本

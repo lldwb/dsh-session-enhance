@@ -533,7 +533,7 @@ node scripts/repair-session-log.mjs "<同上>" --apply --cause '{"kind":"aborted
 1. turn / step 规则 0 违规；
 2. seq 唯一 + 连续 + 引用无悬空；
 3. **`turn/end.reason` 结构不变量**：每个 reason 都是对象、`kind` 属于 `TurnEndReasonMap` 已知成员；`aborted` 的 `cause.kind` 属于 `user | parent | hook | disposed | legacy`（`validateSessionLog` 不看这个字段，挡损坏 B 的就是这一道）；
-4. **DSH 自己的 `validateSessionLog`**（从 `app.asar` 抽出 `@deepseek-ai/dsh-session` 与 `@deepseek-ai/dsh-session-store` 后跑；DSH 0.3.0-rc.2 起 `Session.fromRestore` 已随 Session 类导出一起移除）；
+4. **DSH 自己的 `validateSessionLog`**（从 `app.asar` 抽出 `@deepseek-ai/dsh-session` 与 `@deepseek-ai/dsh-session-store` 后跑）；
 5. 打包回读逐字节一致。
 
 **并发写保护**：读入后如果文件的 `size` / `mtime` 变了（会话还活着、正在 append），脚本拒绝写回——否则会把并发追加的事件覆盖掉。等会话空闲或重启 DSH 后再跑。

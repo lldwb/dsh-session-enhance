@@ -3,6 +3,25 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.45.9 — 2026-12-16
+
+### 日志修复工具适配 DSH 0.3.0-rc.2；新增缺失附件引用修复
+
+**背景**：2026-12-15 两个定时任务会话因历史里的图片附件对象已不在本机附件库中，每次模型请求都在本地准备阶段失败并报 `ATTACHMENT_NOT_FOUND: Attachment object is missing.`；provider 配着 `retryPolicy.mode: always`，把它当可重试错误无限重试（分别 1564 / 1381 次，持续 4 小时多，直到用户中止；Timeline 总结另失败 254 / 224 次）。同时发现 `scripts/repair-session-log.mjs` 的门禁 4 仍调用 `Session.fromRestore`，而 DSH 0.3.0-rc.2 已移除 `Session` 类在 `@deepseek-ai/dsh-session` 的导出与 `fromRestore`；完整校验入口改为 `@deepseek-ai/dsh-session-store` 的 `validateSessionLog(header, events)`，脚本跑门禁 4 时会直接失败。
+
+**改动**：
+
+- 新增 `scripts/lib/session-validator.mjs`：共用校验器，从 `app.asar` 同时抽出 `@deepseek-ai/dsh-session`、`@deepseek-ai/dsh-session-store` 及其 import 依赖闭包，调用 `validateSessionLog` 做 header / 事件信封 / seq 连续 / 继承边界 + surface 重放的完整校验；缺 `app.asar` 时给出明确报错。
+- `scripts/repair-session-log.mjs`：门禁 4 改用上述校验器，文档与日志文案同步（不再写 `Session.fromRestore`）。
+- 新增 `scripts/repair-missing-attachments.mjs`：扫描模型可见 `user/message` 中指向不存在对象（`<DSH_HOME>/attachments/v1/objects/<sha 前 2 位>/<sha>`）的 image 块，替换为文字占位（保留原文件名、完整 sha256、尺寸、字节数与原话）；只重压缩被修改的帧，其余帧逐字节保留；默认 dry-run，`--apply` 先备份、写入前做 size/mtime 并发保护、写入后用官方 `validateSessionLog` 复验；支持 `--dsh-home`、`--asar`；文档说明改盘后需完全退出并重开 DSH 才生效。
+- `README.md` 增加缺失附件修复用法与生效说明；新增 `test/repair-missing-attachments.test.mjs`（4 项）。
+
+**验证**：
+
+- `node --test test/repair-missing-attachments.test.mjs` 4/4 通过；
+- 在两个真实会话日志的临时副本上跑 `repair-missing-attachments.mjs`：dry-run 通过；`--apply` 写回并复验通过（两份分别改写 2 条 / 1 条 `user/message` 事件，帧数保持 4163 / 4526，字节数 5007055→5007160、3324481→3324546）；重跑为 no-op；
+- 对注入了 `turn/end.reason=null` 的副本跑 `repair-session-log.mjs` dry-run：五道门禁全部通过，门禁 4 输出 `DSH validateSessionLog: 通过（6366 条事件）`。
+
 ## 1.45.8 — 2026-12-13
 
 ### 适配 DSH 0.3.0-rc.1：四类 RPC 通道的前置认证 + 公开分享页放行

@@ -504,7 +504,9 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 | `<DSH_HOME>/dsh-session-enhance/offpeak.json` | 每会话 `{ enabled, updatedAt }`，容量 500（按 `updatedAt` 淘汰最旧） | 原子写；**损坏时容忍**（备份成 `.corrupt-<时间戳>.bak` 后从空表继续）；写盘失败只让 RPC 返回 `persisted: false`，不阻止开关在当前进程内生效 |
 | `<DSH_HOME>/dsh-session-enhance/holidays-cache.json` | 自动抓取的节假日表 + 抓取时间 + 来源 | 抓取失败 / 缓存过期都继续用内置或上次缓存 |
 
-## 修复被写坏的会话日志
+## 修复会话日志
+
+### 被写坏的日志
 
 包内带一个修复工具 `scripts/repair-session-log.mjs`，用于两类会让会话「打不开」的日志损坏。修复前自动备份、默认 dry-run：
 
@@ -530,13 +532,30 @@ node scripts/repair-session-log.mjs "<同上>" --apply --cause '{"kind":"aborted
 
 1. turn / step 规则 0 违规；
 2. seq 唯一 + 连续 + 引用无悬空；
-3. **`turn/end.reason` 结构不变量**：每个 reason 都是对象、`kind` 属于 `TurnEndReasonMap` 已知成员；`aborted` 的 `cause.kind` 属于 `user | parent | hook | disposed | legacy`（`fromRestore` 不看这个字段，挡损坏 B 的就是这一道）；
-4. **DSH 自己的 `Session.fromRestore`**（从 `app.asar` 抽出真实校验器跑）；
+3. **`turn/end.reason` 结构不变量**：每个 reason 都是对象、`kind` 属于 `TurnEndReasonMap` 已知成员；`aborted` 的 `cause.kind` 属于 `user | parent | hook | disposed | legacy`（`validateSessionLog` 不看这个字段，挡损坏 B 的就是这一道）；
+4. **DSH 自己的 `validateSessionLog`**（从 `app.asar` 抽出 `@deepseek-ai/dsh-session` 与 `@deepseek-ai/dsh-session-store` 后跑；DSH 0.3.0-rc.2 起 `Session.fromRestore` 已随 Session 类导出一起移除）；
 5. 打包回读逐字节一致。
 
 **并发写保护**：读入后如果文件的 `size` / `mtime` 变了（会话还活着、正在 append），脚本拒绝写回——否则会把并发追加的事件覆盖掉。等会话空闲或重启 DSH 后再跑。
 
 **已知边界**：带「整段压缩摘要」（`surfaceOp: replace` 覆盖很大范围、`sourceEventSeqs` 很长）的会话可能在门禁 4 失败，报 `surface replace: sourceEventSeqs must include every shadowed surface node`——删掉 prune 后原节点回到 surface，而摘要的替换范围覆盖它却没引用它。这种要单独处理（把该节点补进摘要的 `sourceEventSeqs`）；脚本会拒绝写坏、原文件不动。
+
+### 缺失的图片附件引用
+
+当会话历史（模型可见的 `user/message`）里的图片块指向 `<DSH_HOME>/attachments/v1/objects/` 中已经不存在的对象时，每次模型请求都会在本地准备阶段失败并报 `ATTACHMENT_NOT_FOUND: Attachment object is missing.`——与模型和网络无关；如果 provider 配了 `retryPolicy.mode: always`，它会被当成可重试错误无限重试。用 `scripts/repair-missing-attachments.mjs` 修复：把缺失的图片块替换成带原文件名 / sha256 / 尺寸 / 字节数的文字占位，保留原话；不动其他事件、帧与字节，并用官方 `validateSessionLog` 复验。
+
+```powershell
+# 默认 dry-run（读取当前 DSH_HOME = $DSH_HOME 或 ~/.dsh 的附件库）
+node scripts/repair-missing-attachments.mjs "C:\Users\<你>\.dsh\sessions\<工作区>\<会话id>\session.v4.jsonl.zstd"
+
+# 确认无误后写回（先备份为 <file>.bak-<时间戳>）；可传多个日志文件
+node scripts/repair-missing-attachments.mjs "<同上>" --apply
+
+# 附件库/运行时不位于默认位置时显式指定
+node scripts/repair-missing-attachments.mjs "<同上>" --apply --dsh-home "D:\dsh-home" --asar "<app.asar 路径>"
+```
+
+**生效要求**：DSH 运行时会把会话缓存在内存里；改盘后需要**完全退出并重开 DSH**，新进程才会从修复后的日志恢复。并发写保护与自动备份和上面的脚本一致。原图片对象已丢失时只能降级为文字占位，无法恢复图片本身。
 
 ## 仓库结构与开发
 
@@ -551,7 +570,9 @@ lib/                    业务实现：tools/（各工具 schema）、compact/�
                         retry/、sideask/、shares.mjs、render.mjs、public.mjs、rpc.mjs、service.mjs
 client.js               浏览器半：全部界面 + 对话框 + toast + i18n + 设置页卡片
 cordis.patch.yml        根作用域 insert 五行（不按 preset 挂载）
-scripts/repair-session-log.mjs   存量损坏日志修复工具
+scripts/repair-session-log.mjs   存量损坏日志修复工具（写坏 A/B）
+scripts/repair-missing-attachments.mjs   缺失图片附件引用修复工具
+scripts/lib/session-validator.mjs        从 app.asar 抽出官方 validateSessionLog 的共用校验器
 test/                   单测（node --test）
 ```
 

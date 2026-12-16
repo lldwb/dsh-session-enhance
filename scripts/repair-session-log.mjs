@@ -24,7 +24,7 @@
  * switch 归一化，未知成员走 `assertNever()` 抛错；该异常发生在 `finally` 之前，`turnEnds` 仍是
  * null，`finally` 照样 `append('turn/end', { turn, reason: null })`。
  *
- * 这条事件的**可怕之处是它过得了 `fromRestore`**（重放校验只看信封 / seq / surface / header），
+ * 这条事件的**可怕之处是它过得了重放校验**（只看信封 / seq / surface / header），
  * 所以 `readSession` / `session_lookup` 都正常，只有**投影层**崩：
  * `api/session-controller/src/continuation.ts:46` 读 `event.data.reason.kind` → TypeError →
  * GUI「历史加载失败：failed to project session … Cannot read properties of null (reading 'kind')」
@@ -44,10 +44,12 @@
  * 3. **reason 结构不变量**：每个 `turn/end.data.reason` 都是对象、`kind` 属于
  *    `TurnEndReasonMap` 的已知成员；`aborted` 的 cause.kind 属于
  *    `user|parent|hook|disposed|legacy`（这条专门挡「修完还是 null」与拼错 kind）
- * 4. **DSH 自己的 `Session.fromRestore`**（从 app.asar 抽出的真实校验器）
+ * 4. **DSH 自己的校验器**：当前版本（0.3.0-rc.2 起）是 `@deepseek-ai/dsh-session-store` 的
+ *    `validateSessionLog(header, events)`（从 app.asar 抽出）；`Session.fromRestore` 已随
+ *    `@deepseek-ai/dsh-session` 的 Session 类导出一起移除
  * 5. 打包回读一致
  *
- * 边界（诚实说明）：`fromRestore` **不校验** `turn/end.reason`，所以门禁 4 挡不住病因 B；
+ * 边界（诚实说明）：`validateSessionLog` **不校验** `turn/end.reason`，所以门禁 4 挡不住病因 B；
  * 挡它的是门禁 3。投影层本身要用真实投影跑，脚本不重实现——修复后请在真实 GUI / 新进程里
  * 打开一次该会话做端到端确认。
  *
@@ -62,12 +64,10 @@
  */
 
 import fs from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
+import { DEFAULT_ASAR, validateWithDsh } from './lib/session-validator.mjs';
 
 const MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
-const DEFAULT_ASAR = 'C:\\Users\\32471\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\app.asar';
 
 // ── 参数 ────────────────────────────────────────────────────────────────────
 const argv = process.argv.slice(2);
@@ -268,89 +268,6 @@ function checkReasons(events) {
   return problems;
 }
 
-// ── 从 app.asar 抽 DSH 校验器（依赖闭包） ────────────────────────────────────
-function extractValidatorClosure(asar, outDir) {
-  const fd = fs.openSync(asar, 'r');
-  const sizeBuf = Buffer.alloc(16);
-  fs.readSync(fd, sizeBuf, 0, 16, 0);
-  const headerSectionSize = sizeBuf.readUInt32LE(4);
-  const jsonLength = sizeBuf.readUInt32LE(12);
-  const headerBuf = Buffer.alloc(jsonLength);
-  fs.readSync(fd, headerBuf, 0, jsonLength, 16);
-  const header = JSON.parse(headerBuf.toString('utf8'));
-  const dataStart = 8 + headerSectionSize;
-
-  const files = new Map();
-  const walk = (node, prefix) => {
-    for (const [name, value] of Object.entries(node.files ?? {})) {
-      const path = prefix === '' ? name : `${prefix}/${name}`;
-      if (value.files) walk(value, path);
-      else files.set(path, { size: Number(value.size ?? 0), offset: Number(value.offset ?? 0) });
-    }
-  };
-  walk(header, '');
-
-  const readInner = (inner) => {
-    const entry = files.get(inner);
-    if (entry === undefined) return undefined;
-    const buf = Buffer.alloc(entry.size);
-    fs.readSync(fd, buf, 0, entry.size, dataStart + entry.offset);
-    return buf;
-  };
-
-  const packageOf = (spec) => {
-    const parts = spec.split('/');
-    return spec.startsWith('@') ? `${parts[0]}/${parts[1]}` : parts[0];
-  };
-
-  const queue = ['@deepseek-ai/dsh-session'];
-  const done = new Set();
-  while (queue.length > 0) {
-    const pkg = queue.shift();
-    if (done.has(pkg)) continue;
-    done.add(pkg);
-    const prefix = `dsh/node_modules/${pkg}/`;
-    for (const [inner] of files) {
-      if (!inner.startsWith(prefix)) continue;
-      const rel = inner.slice(prefix.length);
-      if (!/^(lib\/.*\.(js|mjs|cjs)|package\.json)$/.test(rel)) continue;
-      const dest = join(outDir, 'node_modules', pkg, rel.replaceAll('/', '\\'));
-      fs.mkdirSync(dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, readInner(inner));
-    }
-    const base = join(outDir, 'node_modules', pkg);
-    const scan = (dir) => {
-      if (!fs.existsSync(dir)) return;
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = join(dir, entry.name);
-        if (entry.isDirectory()) {
-          scan(full);
-          continue;
-        }
-        if (!/\.(js|mjs|cjs)$/.test(entry.name)) continue;
-        const text = fs.readFileSync(full, 'utf8');
-        for (const m of text.matchAll(/(?:from|import)\s*["']([^"']+)["']/g)) {
-          const spec = m[1];
-          if (spec.startsWith('.') || spec.startsWith('node:')) continue;
-          const dep = packageOf(spec);
-          if (!done.has(dep) && !queue.includes(dep)) queue.push(dep);
-        }
-      }
-    };
-    scan(base);
-  }
-  fs.closeSync(fd);
-  return join(outDir, 'node_modules', '@deepseek-ai', 'dsh-session', 'lib', 'index.js');
-}
-
-/** 用 DSH 自己的 `Session.fromRestore` 校验一份事件日志。 */
-async function validateWithDsh(header, events, entry) {
-  const { Session } = await import(`file:///${entry.replaceAll('\\', '/')}`);
-  const session = Session.fromRestore(header.id, events, header, 0, 'detached');
-  const messages = typeof session.deriveMessages === 'function' ? session.deriveMessages() : [];
-  return { surfaceNodes: session.surface?.nodes?.length ?? 0, messages: messages.length };
-}
-
 // ── 主流程 ──────────────────────────────────────────────────────────────────
 const statAtRead = fs.statSync(target);
 const original = fs.readFileSync(target);
@@ -420,7 +337,7 @@ if (dangling !== 0 || !contiguous) {
   process.exit(1);
 }
 
-// 门禁 3：turn/end.reason 结构（病因 B 的专用门禁；fromRestore 不看这个字段）
+// 门禁 3：turn/end.reason 结构（病因 B 的专用门禁；validateSessionLog 不看这个字段）
 const reasonProblems = checkReasons(surviving);
 console.log(`[门禁 3] turn/end.reason 结构问题: ${reasonProblems.length}`);
 if (reasonProblems.length !== 0) {
@@ -429,20 +346,12 @@ if (reasonProblems.length !== 0) {
   process.exit(1);
 }
 
-// 门禁 4：DSH 真实重放校验
-const cacheDir = join(tmpdir(), 'dsh-session-repair-validator');
-let entry;
+// 门禁 4：DSH 真实重放校验（当前版本由 @deepseek-ai/dsh-session-store 的 validateSessionLog 提供）
 try {
-  entry = extractValidatorClosure(asarPath, cacheDir);
+  const result = await validateWithDsh(header, surviving, asarPath);
+  console.log(`[门禁 4] DSH validateSessionLog: 通过（${result.events} 条事件）`);
 } catch (error) {
-  console.error(`❌ 无法从 ${asarPath} 抽出校验器：${String(error?.message ?? error)}`);
-  process.exit(1);
-}
-try {
-  const result = await validateWithDsh(header, surviving, entry);
-  console.log(`[门禁 4] DSH fromRestore: 通过（surface ${result.surfaceNodes} 节点，deriveMessages ${result.messages} 条）`);
-} catch (error) {
-  console.error(`[门禁 4] DSH fromRestore 失败：${String(error?.message ?? error)}`);
+  console.error(`[门禁 4] DSH validateSessionLog 失败：${String(error?.message ?? error)}`);
   console.error('❌ 中止（原文件未改动）。这通常意味着该会话还有别的结构问题（例如整段压缩摘要的 sourceEventSeqs 不变量）。');
   process.exit(1);
 }

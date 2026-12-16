@@ -655,4 +655,68 @@ test('静态门禁：配置字段 / 中文文案与「只做两道流式超时�
   assert.equal(source.includes('非流式'), false, '不应出现「非流式」字段/文案');
 });
 
+/** 模拟 Cordis service 代理：每次属性访问都返回新的函数 Proxy（真实行为）。 */
+function cordisLikeService(target) {
+  return new Proxy(target, {
+    get(t, prop, receiver) {
+      const value = Reflect.get(t, prop, receiver);
+      if (typeof value === 'function') {
+        return new Proxy(value, { apply: (fn, thisArg, args) => Reflect.apply(fn, thisArg, args) });
+      }
+      return value;
+    },
+    set(t, prop, value, receiver) {
+      return Reflect.set(t, prop, value, receiver);
+    },
+  });
+}
+
+test('1.45.12：Cordis 代理下重复安装只包一层 adapterStream，不再依赖 WeakSet(对象身份)', async () => {
+  const { llm: base } = fakeLlm();
+  const makeCtx = () => fakeCtx(cordisLikeService(base));
+  const original = base.adapterStream;
+  const first = installLlmTimeouts(makeCtx(), { readPlan: () => ({ firstByteMs: 200, idleMs: 200 }) });
+  assert.equal(first.mode, 'adapter');
+  const firstWrapper = base.adapterStream;
+  assert.notEqual(firstWrapper, original);
+  assert.equal(firstWrapper.name, 'adapterStreamWithTimeouts');
+
+  // 每次 apply / 测试里 ctx.get 都拿到新的 service Proxy。
+  const second = installLlmTimeouts(makeCtx(), { readPlan: () => ({ firstByteMs: 200, idleMs: 200 }) });
+  const third = installLlmTimeouts(makeCtx(), { readPlan: () => ({ firstByteMs: 200, idleMs: 200 }) });
+  assert.equal(second.mode, 'adapter');
+  assert.equal(third.mode, 'adapter');
+  assert.equal(base.adapterStream, firstWrapper, '重复安装不得再叠 wrapper');
+
+  const chunks = await collect(cordisLikeService(base).adapterStream({ provider: 'p', model: 'm' }));
+  assert.equal(chunks.length, 2, '经代理调用仍应正常产出');
+
+  first.restore();
+  assert.notEqual(base.adapterStream, firstWrapper, 'restore 必须识别自己的 wrapper 并还原');
+  const restoredChunks = await collect(base.adapterStream({ provider: 'p', model: 'm' }));
+  assert.equal(restoredChunks.length, 2);
+});
+
+test('1.45.12：HMR 后旧模块实例的 adapterStream wrapper 被丢弃，从官方方法重装', async () => {
+  const base = Object.create({
+    async *adapterStream() {
+      yield { type: 'text-delta', index: 0, text: 'ok' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+  });
+  const staleWrapper = function adapterStreamWithTimeouts() {
+    throw new Error('stale timeout wrapper must not be called');
+  };
+  staleWrapper[Symbol.for('dsh-session-enhance.stream-timeouts-wrapper')] = true;
+  staleWrapper[Symbol.for('dsh-session-enhance.stream-timeouts-instance')] = { token: 'previous-module' };
+  base.adapterStream = staleWrapper;
+  const ctx = fakeCtx(cordisLikeService(base));
+  const installed = installLlmTimeouts(ctx, { readPlan: () => ({ firstByteMs: 200, idleMs: 200 }) });
+  assert.equal(installed.mode, 'adapter');
+  assert.notEqual(base.adapterStream, staleWrapper);
+  assert.equal(base.adapterStream.name, 'adapterStreamWithTimeouts');
+  const chunks = await collect(cordisLikeService(base).adapterStream({ provider: 'p', model: 'm' }));
+  assert.equal(chunks.length, 2);
+});
+
 // #endregion

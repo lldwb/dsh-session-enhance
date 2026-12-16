@@ -228,3 +228,85 @@ test('1.41.7：没有 llm 服务时安装是 no-op，不抛错', () => {
   assert.equal(typeof dispose, 'function');
   assert.doesNotThrow(() => dispose());
 });
+
+/** 模拟 Cordis service 代理：每次属性访问都返回新的函数 Proxy（真实行为）。 */
+function cordisLikeService(target) {
+  return new Proxy(target, {
+    get(t, prop, receiver) {
+      const value = Reflect.get(t, prop, receiver);
+      if (typeof value === 'function') {
+        return new Proxy(value, { apply: (fn, thisArg, args) => Reflect.apply(fn, thisArg, args) });
+      }
+      return value;
+    },
+    set(t, prop, value, receiver) {
+      return Reflect.set(t, prop, value, receiver);
+    },
+  });
+}
+
+test('1.45.12：Cordis 代理下重复安装只包一层 llm.stream，不再依赖 WeakSet(对象身份)', () => {
+  const calls = [];
+  const base = {
+    stream(options) {
+      calls.push(options);
+      return (async function* empty() {})();
+    },
+  };
+  const agent = agentWith('max');
+  const makeCtx = () => ({
+    get(name) {
+      if (name === 'llm') return cordisLikeService(base);
+      if (name === 'agents') return { get: (id) => (id === 's1' ? agent : undefined) };
+      return undefined;
+    },
+    effect: () => {},
+  });
+  const original = base.stream;
+  const dispose = installCompactionReasoningEffort(makeCtx(), { readEffort: () => 'low' });
+  const firstWrapper = base.stream;
+  assert.notEqual(firstWrapper, original);
+  assert.equal(firstWrapper.name, 'streamWithCompactionEffort');
+
+  // 每次安装都用新的 ctx / 新 Proxy（每次 apply 或测试里 ctx.get 的真实形态）。
+  installCompactionReasoningEffort(makeCtx(), { readEffort: () => 'medium' });
+  installCompactionReasoningEffort(makeCtx(), { readEffort: () => 'medium' });
+  assert.equal(base.stream, firstWrapper, '重复安装不得再叠 wrapper');
+
+  void cordisLikeService(base).stream({ purpose: 'compaction', sessionId: 's1' });
+  assert.equal(calls.at(-1).reasoningEffort, 'low', '仍由第一层 wrapper 生效');
+
+  dispose();
+  void cordisLikeService(base).stream({ purpose: 'compaction', sessionId: 's1' });
+  assert.equal(calls.at(-1).reasoningEffort, undefined, '恢复必须穿透代理读到自己的标记并还原官方方法');
+});
+
+test('1.45.12：HMR 后旧模块实例的 stream wrapper 被丢弃，从官方方法重装', () => {
+  const calls = [];
+  const base = Object.create({
+    stream(options) {
+      calls.push(options);
+      return (async function* empty() {})();
+    },
+  });
+  const staleWrapper = function streamWithCompactionEffort() {
+    throw new Error('stale stream wrapper must not be called');
+  };
+  staleWrapper[Symbol.for('dsh-session-enhance.compaction-stream-effort')] = true;
+  staleWrapper[Symbol.for('dsh-session-enhance.compaction-stream-effort-instance')] = { token: 'previous-module' };
+  base.stream = staleWrapper;
+  const agent = agentWith('max');
+  const ctx = {
+    get(name) {
+      if (name === 'llm') return cordisLikeService(base);
+      if (name === 'agents') return { get: () => agent };
+      return undefined;
+    },
+    effect: () => {},
+  };
+  installCompactionReasoningEffort(ctx, { readEffort: () => 'high' });
+  assert.notEqual(base.stream, staleWrapper);
+  assert.equal(base.stream.name, 'streamWithCompactionEffort');
+  void cordisLikeService(base).stream({ purpose: 'compaction', sessionId: 's1' });
+  assert.equal(calls.at(-1).reasoningEffort, 'high');
+});

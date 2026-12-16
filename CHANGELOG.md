@@ -3,6 +3,29 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 1.45.12 — 2026-12-16
+
+### 同包其余 Cordis 服务包装点一并加固：`llm.stream` 与 `llm.adapterStream` 不再用 WeakSet 按对象身份去重
+
+**背景**（1.45.11 复盘时全包审计发现）：
+
+- `lib/compact/summary-effort.mjs` 的 `installCompactionReasoningEffort` 用 `const patchedLlms = new WeakSet()` + `patchedLlms.has(llm)` 去重 `llm.stream` 包装；
+- `lib/llm/timeouts.mjs` 的 `installLlmTimeouts` 用另一个 `patchedLlms` WeakSet 去重 `llm.adapterStream` 包装。
+
+两处的 `llm` 都来自 `ctx.get('llm')`——Cordis 每次访问都是新的 Proxy，WeakSet 去重永远不命中：重复 apply / HMR 热载时每层都会再包一层 wrapper，攒到几千层后调用即 `RangeError: Maximum call stack size exceeded`。同时两处 `restore` 写成 `if (llm.stream === wrapped)` / `if (llm.adapterStream === wrapped)`；通过 Cordis 的 shadow-method Proxy 读回来是新函数 Proxy，`===` 恒为 false，卸载实际是 no-op，旧 wrapper 与新模块的 ctx / diagnostics / 配置闭包一起留在服务上，下一次热载继续叠。
+
+**改动**：
+
+- `lib/compact/summary-effort.mjs`：改用 `Symbol.for('dsh-session-enhance.compaction-stream-effort')` 函数标记去重 + `Symbol.for('dsh-session-enhance.compaction-stream-effort-instance')` 模块实例令牌做 HMR 自愈（删除旧 `streamWithCompactionEffort` own property 后从官方方法重装）；`restore` 改按标记 + 实例令牌判断，不再与 wrapper 做 `===`；移除 `patchedLlms` WeakSet。
+- `lib/llm/timeouts.mjs`：`adapterStream` 包装同样改用 `TIMEOUT_WRAPPER_MARK` + `TIMEOUT_INSTANCE_MARK` 去重/自愈与标记式 `restore`；移除 `patchedLlms` WeakSet；保留只读探针属性 `dshSessionEnhanceStreamTimeouts` 兼容既有接线级探针。
+- `lib/compact/host.mjs`：`installChunkedSummarizer` 移除失效的 `patchedSummarizers` WeakSet 顶层检查（标记检查已足够），`installAutoGuard` / `installChunkedSummarizer` 的 `restore` 也改为按函数标记 + 实例令牌判断，代理下卸载不再依赖 `===`。
+- 测试：`test/compact-reasoning-effort.test.mjs` 与 `test/stream-timeouts.test.mjs` 各新增 2 条 Cordis 同款代理回归（重复安装只包一层 / 代理下 restore 生效；HMR 旧 wrapper 被丢弃并从官方重装）。
+
+**验证**：
+
+- `node --test test/compact-reasoning-effort.test.mjs test/stream-timeouts.test.mjs`：37/37 通过。
+- 全量 `node --test "test/**/*.test.mjs"`：567/567 通过；devkit `devkit_lint` 扫描本包 96 个源文件 0 问题（含新增的 `proxy-identity-dedupe` 规则）。
+
 ## 1.45.11 — 2026-12-16
 
 ### 修复自动压缩仲裁器在 Cordis 代理下重复包 wrapper 导致 `compactIfNeeded` 栈溢出

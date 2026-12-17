@@ -529,15 +529,15 @@ test('apply 在标题栏 utils 槽位注册 session-offpeak（order -12、locale
   assert.equal(contribution.entry.locale, NS);
   assert.equal(contribution.component, env.module.OffpeakButton);
 
-  // 原有三个控件必须还在同一个槽位（这次改动只新增，不动别人）。
+  // 标题栏原有控件必须还在同一个槽位；复制会话 ID 已交还官方 ui-workspace。
   const ids = env.state.registrations.map((item) => item.entry.id);
-  for (const id of ['session-id-copy', 'session-share', 'session-interrupted-retry', 'session-context']) {
+  for (const id of ['session-share', 'session-interrupted-retry', 'session-context']) {
     assert.ok(ids.includes(id), `原有贡献 ${id} 不能丢`);
   }
-  // 顺序：梁谷 -12 < 分享 -11 < 复制 -10。
+  assert.equal(ids.includes('session-id-copy'), false, '复制会话 ID 按钮已删除，改用官方 ui-workspace 入口');
+  // 顺序：梁谷 -12 < 分享 -11。
   const orderOf = (id) => env.state.registrations.find((item) => item.entry.id === id).entry.order;
   assert.ok(orderOf('session-offpeak') < orderOf('session-share'));
-  assert.ok(orderOf('session-share') < orderOf('session-id-copy'));
   assert.ok(env.state.injections.includes(HEADER_SLOT));
 
   // 6.3.0：新建会话页（hero 行）的「梁谷」开关。

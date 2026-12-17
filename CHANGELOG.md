@@ -3,6 +3,32 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.0.0 — 2026-12-17
+
+### 破坏性变更：删除与 DSH 本体重复的复制 ID 按钮与 `session_resume_subagents` 工具（DSH 0.3.0-rc.3 适配）
+
+- **删除 `session_resume_subagents`**：官方 `tool-subagent-control` 的 `list_agents({})` + `send_message({ agent, message })` 已覆盖「列出整棵子代理树（含离线 `inactive` 目标）→ 对目标发消息时冷恢复」。移除 `index.js:186-191` 的注册与 import、`lib/tools/subagents.mjs`、`lib/subagent/host.mjs`、`test/subagent.test.mjs`，更新 `test/entries.test.mjs` 与 README（工具数 6 → 5：4 个查询工具 + `session_share`；重启后恢复改指向官方两工具）。
+- **删除标题栏「复制会话 ID」按钮**：官方默认 `ui-workspace` 已在标题栏 `⋯` 菜单与侧栏会话菜单提供 `copySessionId`。移除 `client.js` 的 `SessionIdCopyButton`、`copyIcon`、`COPY_SLOT_ID/COPY_SLOT_ORDER`、槽位注册与 `button.copy`/`toast.copied` 词典；保留 `writeClipboard` 与 `toast.copyFailed`（文案改为通用剪贴板写入失败，分享链接复制仍用）；更新 `test/offpeak-client.test.mjs`、README、`package.json` description/meta 与 `locale/*.json`。
+- **`chat` 预设下插件工具不可用**：rc.3 的 `chat` 通过 `tool-registry-native.allow: [web_search, web_fetch]` 限制工具根，本插件 `session_*` / `session_share` 在 `chat` 会话调用会返回 `UNKNOWN_TOOL`；README 已注明需用 `standard` 等预设。
+
+### 适配：`chat` 父会话发起侧边提问时改用 `standard` 预设（无旧版兼容分支）
+
+- `lib/sideask/host.mjs` 新增 `SIDEASK_FALLBACK_AGENT_PRESET = 'standard'`、`SIDEASK_RESTRICTED_AGENT_PRESETS`、`parseToolAllowList`、`presetRestrictsSessionTools`、`resolveSideAskAgentPreset`：原会话 preset 为 `chat`，或其预设声明文档中 `tool-registry-native` 的 `allow` 名单缺少 `session_overview` / `session_grep` / `session_read` / `session_lookup` 时，新侧边会话改用 `standard`（仍立即 `/permission read-only`）。
+- 若部署没有可用 `standard`（`agentPresets.list()` 无该 id / 标记 `broken`，或 `resolve` 失败），`create()` 在调用 `sessionController.create` **之前** fail-closed 返回 `PRESET_LACKS_SESSION_TOOLS`，不创建、不归档任何会话。非受限预设继续沿用原会话 preset。
+- `test/sideask.test.mjs` 新增：chat → standard、standard 缺失 → 不创建、standard broken → 不创建、自定义 preset 的 allow 缺工具 → 改用 standard、allow 名单 flow/block 解析；原 cordis 继承与只读 fail-closed 用例保留。README 侧边提问一节补充预设选择与 `chat` 工具限制。
+
+### 验证
+
+- `node --test "test/**/*.test.mjs"`：559/559 通过（删除 `test/subagent.test.mjs` 后）。
+- 门禁：`devkit_lint`（扫描 93 个源文件 0 问题）、`check-client-bundle`、`check-tool-names`、`check-plugin-locale`、`check-plugin-release` 通过；`client.js` 为手写 bundle（无构建脚本，未运行构建）。
+- 未验证项：本机已装运行时仍为 DSH 0.3.0-rc.2，未安装/重启宿主；rc.3 的 `chat` allow 过滤与 sideask 预设回退为单测模拟验证，**未做 rc.3 真实 Loader / UI E2E**（安装 rc.3 后应补：chat 会话发起侧边提问 → 新会话工具表含 4 个查询工具且只读成功；标题栏无 `[data-session-id-copy]`；官方 `⋯` / 侧栏菜单复制 ID 可用；standard 会话 `list_agents` → `send_message` 冷恢复离线子代理）。
+
+### 经验教训
+
+- **现象**：rc.3 `chat` 预设只 allow `web_search/web_fetch`，从 `chat` 会话发起的侧边提问仍让模型调用 4 个查询工具，全部 `UNKNOWN_TOOL`。**根因**：「沿用父会话 preset 就有同样的查询工具」在基于 allow-list 过滤的 preset 上不成立，且 `required:true` 的侧边上下文会绕过 chat 的运行时上下文抑制，使错误指令继续注入。**正确做法**：创建侧边会话前检查父预设的受限工具表，受限则改用 `standard`，不可用则 fail-closed；给模型可见文本里的工具名配「该 preset 实际可见工具」对照测试。**反例**：只在提示词里写「请用这些工具」、或认为 official preset 名里没写限制就没问题。
+- **现象**：标题栏「复制会话 ID」与官方默认 `ui-workspace` 的 `copySessionId` 重复；`session_resume_subagents` 与官方默认 `tool-subagent-control` 的 `list_agents` + `send_message` 重复。**根因**：插件补位的早期能力已进入本体默认包，未按「默认本体 vs 可选实验包」重新划界。**正确做法**：默认已启用的本体能力删除并指向官方入口，同次收口 UI 槽位/词典/description/locale/测试/README/其他插件文案；官方可选实验包（`client-ui-sidechat`、`liveshare`、`tool-session-query`）默认不装且差异化价值仍在，保留并写清边界。**反例**：看到官方有相似能力就全删（误删可选实验包对应的差异化能力），或只删代码不改 README/工具计数。
+- **现象**：`orphan-recovery` 的通知正文曾让模型调用 `session_resume_subagents`，工具删除后会指向不存在的工具。**根因**：能力清单跨仓库共享，删除时只 grep 了本仓库。**正确做法**：删工具前全工作区 grep 工具名/组件名，把跨插件引用一并迁移并配回归断言。**反例**：只删本仓库的注册与单测。
+
 ## 1.45.12 — 2026-12-16
 
 ### 同包其余 Cordis 服务包装点一并加固：`llm.stream` 与 `llm.adapterStream` 不再用 WeakSet 按对象身份去重

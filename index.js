@@ -3,7 +3,7 @@
  *
  * ## 它做什么
  *
- * 注册五个工具、一条上下文 RPC 通道，以及**分级上下文压缩**的自动驱动器：
+ * 注册四个查询工具、一条上下文 RPC 通道，以及**分级上下文压缩**的自动驱动器：
  *
  * - `session_overview`：拿到会话 id 的**第一步**——一次日志读取给出「这是什么会话、多大、
  *   谁派的、任务是什么、最近在做什么」+ 会话树骨架，并告诉你下一步该用哪个工具。
@@ -13,9 +13,9 @@
  *   返回 seq + 片段 + 翻页游标。官方 `session_event_search` 有工作区授权限制，
  *   本工具没有——用户粘来的任意会话 id 都能搜。
  * - `session_read`：按 seq 读原始日志窗口（含 log-only / shadowed 事件），或读尾部。
- * - `session_resume_subagents`：列出并冷恢复被终止的子智能体（`subagent` 派生的子会话与
- *   Agent Teams 的 teammate）。DSH 只允许父级通过 continuation 通道冷恢复它们，UI 打开
- *   子会话时会被 `ApiSessionSubagentOwnership` 拒绝；本工具把这条通道交给模型。
+ * - 重启后需要冷恢复子智能体时，使用官方的 `list_agents` + `send_message`
+ *   （`tool-subagent-control`）：前者列出含离线 `inactive` 子级的整棵树，后者向目标发消息时
+ *   由官方 subagent 服务冷恢复它；本插件不再重复提供恢复工具。
  * - `/dsh-session-enhance-context`：官方「上下文已用」面板里的手动压缩动作。
  * - **分级自动压缩**（`lib/compact/host.mjs`）：`autoCompact` 打开时，在每次模型请求前
  *   按压力执行 L1 批量修剪工具结果（不调模型）/ L2 修剪+摘要（一次事务）/ L3 溢出恢复。
@@ -35,7 +35,6 @@
  * |---|---|---|
  * | `tools` | 注册工具 | 硬依赖（模块加载失败） |
  * | `sessionQuery` | 查会话与血缘 | 工具返回可读失败，不崩 |
- * | `agents` / `subagents` / `agentTeams` | 子智能体恢复 | 对应能力返回明确错误码 |
  * | `tokenMeter` / `compaction` / `commands` / `toolResultPruner` | 上下文用量与压缩 | 对应能力降级（按钮置灰、自动压缩跳过该级） |
  * | `settings` | 设置页策略（自绘页） | 可选，缺失时仍可运行 |
  *
@@ -48,7 +47,6 @@ import { buildLookupTool } from './lib/tools/lookup.mjs';
 import { buildOverviewTool } from './lib/tools/overview.mjs';
 import { buildReadTool } from './lib/tools/read.mjs';
 import { buildSearchTool } from './lib/tools/search.mjs';
-import { buildResumeSubagentsTool } from './lib/tools/subagents.mjs';
 import { BUILD } from './lib/build.mjs';
 import { createContextHandler, installContextChannel, MANUAL_COMPACT_TIMEOUT_MS } from './lib/context/host.mjs';
 import { createCompactionDriver, defaultCompactJournalPath, installEagerSummarizer } from './lib/compact/host.mjs';
@@ -68,7 +66,6 @@ import {
   normalizeFirstByteTimeoutMs,
   normalizeIdleTimeoutMs,
 } from './lib/llm/timeouts.mjs';
-import { createSubagentHandler } from './lib/subagent/host.mjs';
 
 /** Cordis 插件名：与包根 specifier 同名。 */
 export const name = 'dsh-session-enhance';
@@ -183,13 +180,6 @@ export function apply(ctx, config) {
   const read = buildReadTool(ctx);
   ctx.effect(() => ctx.tools.register(read), 'dsh-session-enhance: tool session_read');
 
-  // 子智能体恢复：只注册模型工具（5.1.0 起标题栏按钮已移除，浏览器半不再有对应 UI）。
-  const subagentHandler = createSubagentHandler({ ctx, logger: ctx.logger });
-  ctx.effect(
-    () => ctx.tools.register(buildResumeSubagentsTool(subagentHandler)),
-    'dsh-session-enhance: tool session_resume_subagents',
-  );
-
   // 分级自动压缩：L1 修剪 / L2 修剪+摘要 / L3 溢出恢复，全部由 autoCompact 控制。
   // 1.41.7：先给 Host 的 llm 服务装上「压缩请求补 reasoningEffort」包装——官方单次摘要
   // 不经过我们的分块入口，只能在服务层覆盖（详见 lib/compact/summary-effort.mjs）。
@@ -296,6 +286,6 @@ export function apply(ctx, config) {
   }
 
   ctx.logger?.info?.(
-    `dsh-session-enhance: ready (5 tools + context rpc + tiered compaction + llm timeouts, build=${BUILD}, timeoutMode=${llmTimeouts.mode})`,
+    `dsh-session-enhance: ready (4 tools + context rpc + tiered compaction + llm timeouts, build=${BUILD}, timeoutMode=${llmTimeouts.mode})`,
   );
 }

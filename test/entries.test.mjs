@@ -97,7 +97,7 @@ test('侧边提问行：不注册工具，按需注入创建/权限/工作区服
   ]);
 });
 
-test('会话增强行注册 session_lookup / overview / grep / read 与 session_resume_subagents', () => {
+test('会话增强行注册 session_lookup / overview / grep / read（不再注册子智能体恢复工具）', () => {
   const ctx = mockCtx();
   copyEntry.apply(ctx);
 
@@ -107,14 +107,13 @@ test('会话增强行注册 session_lookup / overview / grep / read 与 session_
     'session_overview',
     'session_grep',
     'session_read',
-    'session_resume_subagents',
   ]);
+  assert.equal(names.includes('session_resume_subagents'), false, '官方 list_agents + send_message 已覆盖冷恢复');
   assert.match(ctx.collected.tools[0].description, /session ID/i);
   // 「先概括、再定向读」三件套的描述里要能看出分工（模型只读描述选工具）。
   assert.match(ctx.collected.tools[1].description, /how big|overview|first look/i);
   assert.match(ctx.collected.tools[2].description, /search INSIDE one/i);
   assert.match(ctx.collected.tools[3].description, /raw log text/i);
-  assert.match(ctx.collected.tools[4].description, /subagent/i);
 });
 
 test('工具名不得与随附包的官方工具重名（重名会让官方插件行整行激活失败）', () => {

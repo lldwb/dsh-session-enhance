@@ -19,7 +19,15 @@ import { test } from 'node:test';
 
 import { buildAskContext, buildAskPrompt, formatSideAskQuote, SIDEASK_SESSION_TOOLS } from '../lib/sideask/prompt.mjs';
 import { createSideAskHandler } from '../lib/sideask/rpc.mjs';
-import { createSideAskController, SIDEASK_CONTEXT_NAME, SIDEASK_FALLBACK_PRESET, SIDEASK_READ_ONLY_PRESET } from '../lib/sideask/host.mjs';
+import {
+  createSideAskController,
+  parseToolAllowList,
+  presetRestrictsSessionTools,
+  SIDEASK_CONTEXT_NAME,
+  SIDEASK_FALLBACK_AGENT_PRESET,
+  SIDEASK_FALLBACK_PRESET,
+  SIDEASK_READ_ONLY_PRESET,
+} from '../lib/sideask/host.mjs';
 
 /** 一个活会话的替身。 */
 const PARENT_ID = 'session-parent';
@@ -31,6 +39,8 @@ const CHILD_ID = 'session-child';
  * @param {object} [options] - 覆盖项。
  * @param {boolean} [options.live] - 原会话是否存在。
  * @param {string | null} [options.preset] - 原会话的 Agent 预设。
+ * @param {Array<{id: string, broken?: string}>} [options.presets] - `agentPresets.list()` 返回值。
+ * @param {Record<string, string>} [options.presetDocuments] - `agentPresets.readDocument()` 的 content。
  * @param {boolean} [options.readOnlyFails] - 切只读是否抛错。
  * @param {string} [options.defaultPreset] - catalog 的默认预设。
  * @param {boolean} [options.hasWorkspace] - 原会话是否属于工作区。
@@ -88,6 +98,18 @@ function mockServices(options = {}) {
       presetForSession() {
         return options.preset === undefined ? 'cordis' : options.preset;
       },
+      ...(options.presets === undefined
+        ? {}
+        : { async list() { return options.presets; } }),
+      ...(options.presetDocuments === undefined
+        ? {}
+        : {
+            async readDocument(id) {
+              const content = options.presetDocuments[id];
+              if (content === undefined) throw new Error(`unknown preset ${id}`);
+              return { agentPreset: id, content };
+            },
+          }),
     },
     workspaceRegistry: {
       list() {
@@ -194,6 +216,88 @@ test('Host 控制器：原会话不在工作区时退回 cwd 创建', async () =
   const result = await controller.create({ parentSessionId: PARENT_ID });
   assert.equal(result.ok, true);
   assert.deepEqual(calls.created, [{ cwd: 'C:\\work', agentPreset: 'cordis' }]);
+});
+
+test('Host 控制器：chat 父会话改用提供查询工具的 standard 预设', async () => {
+  const { services, calls } = mockServices({
+    preset: 'chat',
+    presets: [{ id: 'chat' }, { id: 'standard' }],
+  });
+  const controller = createSideAskController(services);
+  const result = await controller.create({ parentSessionId: PARENT_ID });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls.created, [{ workspaceId: 'ws-1', agentPreset: SIDEASK_FALLBACK_AGENT_PRESET }]);
+  assert.equal(calls.created[0].agentPreset, 'standard');
+  assert.deepEqual(calls.commandLines, [{ sessionId: CHILD_ID, line: `/permission ${SIDEASK_READ_ONLY_PRESET}` }],
+    '沿用 standard 后仍必须立即切只读');
+  assert.equal(result.value.contextRegistered.registered, true);
+  for (const tool of SIDEASK_SESSION_TOOLS) assert.ok(result.value.prompt.includes(tool));
+});
+
+test('Host 控制器：chat 父会话且没有可用 standard 时 fail-closed，不创建会话', async () => {
+  const { services, calls } = mockServices({
+    preset: 'chat',
+    presets: [{ id: 'chat' }, { id: 'cordis' }],
+  });
+  const controller = createSideAskController(services);
+  const result = await controller.create({ parentSessionId: PARENT_ID });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'PRESET_LACKS_SESSION_TOOLS');
+  assert.match(result.message, /standard/);
+  assert.deepEqual(calls.created, [], '不得创建注定没有查询工具的会话');
+  assert.deepEqual(calls.archived, []);
+  assert.equal(controller.size, 0);
+});
+
+test('Host 控制器：standard 已声明但 broken 时同样 fail-closed', async () => {
+  const { services, calls } = mockServices({
+    preset: 'chat',
+    presets: [{ id: 'chat' }, { id: 'standard', broken: 'composition failed' }],
+  });
+  const controller = createSideAskController(services);
+  const result = await controller.create({ parentSessionId: PARENT_ID });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'PRESET_LACKS_SESSION_TOOLS');
+  assert.deepEqual(calls.created, []);
+});
+
+test('Host 控制器：自定义预设的 tool-registry-native allow 不含会话工具时也改用 standard', async () => {
+  const limited = [
+    '- id: tool-registry-native',
+    '  name: "@deepseek-ai/dsh-tool-registry-native"',
+    '  config:',
+    '    allow: [web_search, web_fetch]',
+  ].join('\n');
+  const { services, calls } = mockServices({
+    preset: 'web-only',
+    presets: [{ id: 'web-only' }, { id: 'standard' }],
+    presetDocuments: { 'web-only': limited },
+  });
+  const controller = createSideAskController(services);
+  const result = await controller.create({ parentSessionId: PARENT_ID });
+  assert.equal(result.ok, true);
+  assert.equal(calls.created[0].agentPreset, 'standard');
+});
+
+test('preset 工具白名单解析：flow / block 两种写法，未声明 allow 不算受限', () => {
+  assert.deepEqual(
+    parseToolAllowList('- id: tool-registry-native\n  config:\n    allow: [web_search, "web_fetch"]\n'),
+    ['web_search', 'web_fetch'],
+  );
+  assert.deepEqual(
+    parseToolAllowList('- id: tool-registry-native\n  config:\n    allow:\n      - web_search\n      - web_fetch\n  - id: next\n'),
+    ['web_search', 'web_fetch'],
+  );
+  assert.equal(parseToolAllowList('- id: tool-bash\n  config: {}\n'), null);
+  assert.equal(presetRestrictsSessionTools('custom', '- id: tool-registry-native\n'), false);
+  assert.equal(
+    presetRestrictsSessionTools('custom', '- id: tool-registry-native\n  config:\n    allow: [web_search, web_fetch]\n'),
+    true,
+  );
+  assert.equal(
+    presetRestrictsSessionTools('custom', '- id: tool-registry-native\n  config:\n    allow:\n      - web_search\n      - session_overview\n      - session_grep\n      - session_read\n      - session_lookup\n'),
+    false,
+  );
 });
 
 test('Host 控制器：原会话不存在 → SESSION_NOT_FOUND，不创建任何会话', async () => {

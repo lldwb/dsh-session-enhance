@@ -1,14 +1,13 @@
 /**
- * `dsh-session-enhance` —— 浏览器半：会话标题栏的「梁谷」「分享会话」「复制会话 ID」
- * 与 composer 右侧的「中断重试」四个组件。
+ * `dsh-session-enhance` —— 浏览器半：会话标题栏的「梁谷」「分享会话」、
+ * composer 右侧的「中断重试」、右侧栏「侧边提问」等界面组件。
  *
- * ## 这个 bundle 里有四个组件
+ * ## 这个 bundle 里的组件
  *
- * 1. **会话 ID**：标题栏一键复制 session id，交给 Agent 按 id 查会话、子代理与历史；
- * 2. **会话分享**：标题栏生成只读分享链接（免登录的只读 HTML 页由 Host 半渲染）；
- * 3. **中断重试**：用户主动停止（`turn/end` 的 `aborted` + `reason.user`）后，在 composer
+ * 1. **会话分享**：标题栏生成只读分享链接（免登录的只读 HTML 页由 Host 半渲染）；
+ * 2. **中断重试**：用户主动停止（`turn/end` 的 `aborted` + `reason.user`）后，在 composer
  *    右侧给一个「重试」圆钮，点一下让 Host 接着跑被中断的上一轮；
- * 4. **梁谷**：标题栏一个 chip，开启后本会话在高峰时段被 Host 挂起、空闲时段自动恢复，
+ * 3. **梁谷**：标题栏一个 chip，开启后本会话在高峰时段被 Host 挂起、空闲时段自动恢复，
  *    chip 上带「还要暂停多久」的倒计时。
  *
  * 「失败重试」组件（5.0.0 移除的那个，把 composer 发送按钮盖成「重试」）不再由本插件
@@ -16,20 +15,17 @@
  * conversationContinuation 投影，用户可见文案「继续生成」）。第 3 个组件只补官方覆盖
  * 不到的「用户主动停止」场景，两者互斥、不重叠。
  *
- * ## 会话 ID 与分享解决什么问题
+ * ## 分享与「复制会话 ID」的入口分工
  *
- * Web GUI 的会话标题栏右侧原本只有「⋯」（下载 Session 日志 / 反馈）。用户有两个高频
- * 但无处安放的诉求：
+ * 会话 ID 的复制由官方 `ui-workspace` 提供（标题栏 `⋯` 菜单与侧栏会话菜单里的
+ * 「复制会话 ID」），本文件不再另做按钮。
  *
- * 1. 把当前会话的 id 交给 Agent —— 让 Agent 按 id 查这个会话、它的子代理或它的历史。
- *    标题栏的 crumbs 只显示标题，URL 里也不总是带着 id，所以这里给一个一键复制按钮；
- * 2. 把一个会话只读地分享给别人看（对标 DeepSeek 网页版的会话分享）。分享页本身由
+ * 本文件负责把会话只读地分享给别人看（对标 DeepSeek 网页版的会话分享）。分享页本身由
  *    Host 半生成（免登录只读 HTML），浏览器半只负责「生成 / 复制 / 打开 / 下载 / 停止」
  *    这套交互。
  *
- * 标题栏那两个按钮都挂在同一个 `conversation.session.header.utilities` list 槽位里：
- * 分享 order -11、复制 order -10，所以从左到右是「分享、复制、⋯」—— 分享是更重的动作，
- * 放在最左。中断重试按钮不在这里：它挂在 composer 的 `conversation.input.right` 槽位
+ * 标题栏按钮挂在 `conversation.session.header.utilities` list 槽位里：梁谷 "-12"、
+ * 分享 "-11"，都在官方「⋯」之前。中断重试按钮不在这里：它挂在 composer 的 `conversation.input.right` 槽位
  * （主发送按钮之前），只在「上一轮被用户中断」时出现。
  *
  * ## 为什么是手写 bundle（而不是构建产物）
@@ -48,13 +44,13 @@
  * （`{ getSnapshot, subscribe }`），renderer 会把它绑成组件 props 上的
  * `useToast(selector)` / `useShare(selector)`；动作里写快照，组件订阅到变化后重渲染。
  *
- * ## 复制为什么有两条路
+ * ## 剪贴板复制为什么有两条路
  *
  * `navigator.clipboard.writeText` 是正路，但它要求安全上下文（HTTPS / localhost）与
  * 剪贴板权限；DSH 有时通过局域网 IP、反向代理或受限的浏览器配置打开，这时它是被拒绝
  * 的（Promise reject，而不是不存在）。所以失败后降级到「隐藏 textarea +
  * `document.execCommand('copy')`」这条老路；两条都失败才把「复制失败」的 Toast 给
- * 用户 —— 悄悄什么都不发生是最坏的体验。分享链接的「复制链接」复用同一条路径。
+ * 用户 —— 悄悄什么都不发生是最坏的体验。分享链接的「复制链接」走同一条路径。
  *
  * ## 分享为什么走 RPC、停止为什么要两段式
  *
@@ -82,7 +78,7 @@
  * 锚点抵消两端时钟偏差（`nextChangeAt - serverNow - 本地已过去的时间`）。
  * `status.schedule` 只用于在 title 里拼「高峰时段：周一至周五 …」，不参与判定。
  *
- * 切换失败时**保留旧状态**并弹一条 Toast（与复制按钮同款：`sequence` 当 React key）：
+ * 切换失败时**保留旧状态**并弹一条 Toast（`sequence` 当 React key）：
  * 状态以服务端为准，点击只是请求 —— 请求没成功就不该让界面先假装成功。
  */
 window.__ModuleLoader__.load({
@@ -105,10 +101,8 @@ window.__ModuleLoader__.load({
     // #region 词典
     /** 英文文案。 */
     const en = {
-      // 复制会话 ID
-      'button.copy': 'Copy session ID',
-      'toast.copied': 'Session ID copied',
-      'toast.copyFailed': 'Could not copy the session ID',
+      // 剪贴板写入失败（分享链接复制也用）
+      'toast.copyFailed': 'Could not write to the clipboard',
 
       // 分享会话
       'share.button': 'Share session',
@@ -239,9 +233,7 @@ window.__ModuleLoader__.load({
 
     /** 简体中文文案。 */
     const zh = {
-      // 复制会话 ID
-      'button.copy': '复制会话 ID',
-      'toast.copied': '会话 ID 已复制',
+      // 剪贴板写入失败（分享链接复制也用）
       'toast.copyFailed': '复制失败，无法写入剪贴板',
 
       // 分享会话
@@ -406,28 +398,16 @@ window.__ModuleLoader__.load({
      */
     const SLOT_NAME = 'conversation.session.header.utilities';
 
-    /** 复制贡献的 id：同槽位里唯一即可。 */
-    const COPY_SLOT_ID = 'session-id-copy';
-
-    /**
-     * 复制按钮的槽位顺序：排在「⋯」左边。
-     *
-     * list 槽位按 order 升序渲染。官方「⋯」没有显式 order（等价于 0），所以这里取
-     * 负数稳定落在它前面；显式给值而不是留空，是为了不依赖「未声明 order 的贡献按
-     * 加载顺序排」这个没写进契约的行为。
-     */
-    const COPY_SLOT_ORDER = -10;
-
     /** 分享贡献的 id（`data-session-share` 定位属性与它同源，便于自动化断言）。 */
     const SHARE_SLOT_ID = 'session-share';
 
-    /** 分享按钮的槽位顺序：比复制更小，所以落在复制按钮左侧。 */
+    /** 分享按钮的槽位顺序：排在官方「⋯」左侧（官方未显式 order，等价于 0）。 */
     const SHARE_SLOT_ORDER = -11;
 
     /**
      * 梁谷 chip 的槽位 id / 顺序。
      *
-     * order -12 比分享的 -11 更小，所以渲染在最左：它是「会话级模式开关」，与分享/复制
+     * order -12 比分享的 -11 更小，所以渲染在最左：它是「会话级模式开关」，与分享
      * 这类一次性动作不是一个量级的东西，放在最左更容易被认成状态而不是普通按钮。
      */
     const OFFPEAK_SLOT_ID = 'session-offpeak';
@@ -787,33 +767,6 @@ window.__ModuleLoader__.load({
 
     // #region 图标
     /**
-     * 复制图标：两张叠放的纸。自绘而不赌 primitives 的图标导出名 —— 图标导出随包名
-     * 形如 `IconCopyOutlineRegular`，但那是「可能」，而一个画错的 SVG 是确定的。
-     * 用 `currentColor` 描边，颜色由按钮的 `color` 继承。
-     *
-     * @returns {any} 15×15 的 SVG 元素。
-     */
-    function copyIcon() {
-      return jsxs('svg', {
-        width: 15,
-        height: 15,
-        viewBox: '0 0 16 16',
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.25,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        'aria-hidden': 'true',
-        focusable: 'false',
-        style: { display: 'block' },
-        children: [
-          jsx('rect', { x: '5.75', y: '5.75', width: '7.5', height: '7.5', rx: '1.5' }),
-          jsx('path', { d: 'M10.25 5.75V3.75a1.5 1.5 0 0 0-1.5-1.5h-5a1.5 1.5 0 0 0-1.5 1.5v5a1.5 1.5 0 0 0 1.5 1.5h2' })
-        ]
-      });
-    }
-
-    /**
      * 分享图标：一个方框 + 向上的箭头（「把会话交出去」的通用隐喻，与 iOS/macOS 的
      * 分享图标同形）。同样自绘，理由同上。
      *
@@ -836,66 +789,6 @@ window.__ModuleLoader__.load({
           jsx('path', { d: 'M5.5 6.25H4A1.5 1.5 0 0 0 2.5 7.75v5A1.5 1.5 0 0 0 4 14.25h8a1.5 1.5 0 0 0 1.5-1.5v-5A1.5 1.5 0 0 0 12 6.25h-1.5' }),
           jsx('path', { d: 'M8 10.25V2.25' }),
           jsx('path', { d: 'M5.5 4.75 8 2.25l2.5 2.5' })
-        ]
-      });
-    }
-    // #endregion
-
-    // #region 复制按钮
-    /**
-     * 会话标题栏里的复制按钮。
-     *
-     * 两个 props 来自两处：`sessionId`、`t` 由槽位按 Session scope 自动注入；
-     * `useToast`、`copy`、`dismissToast` 来自本插件 contribution 的 `inject()`。
-     *
-     * 渲染顺序上先调 `useToast` 再提前返回：hooks 必须在每次渲染时以相同顺序调用，
-     * 否则「没有 sessionId」的那次渲染会改变调用顺序，React 会报 hook 顺序错误。
-     *
-     * Toast 用 `sequence` 当 React key：连续点两次时第二次要在视觉上「重新弹一次」，
-     * 复用同一个 Toast 实例的话它可能还停在第一次的动画里。`onDone` 也带上 sequence，
-     * 只清掉与当前快照同序号的那条，避免旧 Toast 的结束回调把新 Toast 清掉。
-     *
-     * @param {any} props - 槽位注入的 props。
-     * @returns {any} 按钮与（可选的）Toast。
-     */
-    function SessionIdCopyButton(props) {
-      const sessionId = props.sessionId;
-      const notice = props.useToast((value) => value);
-      if (sessionId === undefined || sessionId === null || String(sessionId) === '') return null;
-
-      const id = String(sessionId);
-      const toast =
-        notice === null
-          ? null
-          : jsx(
-              P.Toast,
-              {
-                text: notice.text,
-                onDone: () => {
-                  props.dismissToast(notice.sequence);
-                },
-                ...(notice.tone === undefined ? {} : { tone: notice.tone })
-              },
-              notice.sequence
-            );
-
-      return jsxs('span', {
-        style: { display: 'inline-flex', alignItems: 'center' },
-        children: [
-          jsx(P.Button, {
-            size: 'sm',
-            style: BUTTON_STYLE,
-            // title 给完整 id：按钮只有图标，用户想确认「复制的是哪一个」时 hover 就能看，
-            // 不必先点一次再去别处对照。
-            title: id,
-            'aria-label': props.t('button.copy'),
-            'data-session-id-copy': '',
-            onClick: () => {
-              props.copy();
-            },
-            children: copyIcon()
-          }),
-          toast
         ]
       });
     }
@@ -1097,7 +990,7 @@ window.__ModuleLoader__.load({
     /**
      * 会话标题栏里的分享按钮与其对话框。
      *
-     * 与复制按钮同构：`sessionId`、`t` 由槽位注入，`useShare` 与全部动作来自本插件
+     * `sessionId`、`t` 由槽位注入，`useShare` 与全部动作来自本插件
      * contribution 的 `inject()`。`useShare` 必须在提前返回之前调用（hooks 顺序）。
      *
      * 对话框在 `open` 为假时仍然被构造（只是 Modal 不渲染 portal），所以关闭时保留的
@@ -1555,7 +1448,7 @@ window.__ModuleLoader__.load({
      *
      * - `status`：Host 最近一次返回的原样对象（null = 还没读到）；
      * - `busy`：切换请求进行中（chip 显示「…」并禁用）；
-     * - `notice`：失败 Toast（与复制按钮同款 `{text,tone,sequence}`）；
+     * - `notice`：失败 Toast（`{text,tone,sequence}`）；
      * - `countdownMs`：本地每秒重算的「距下一次自动变化还有多久」，只用于展示。
      */
     const OFFPEAK_INITIAL = Object.freeze({
@@ -4307,43 +4200,7 @@ window.__ModuleLoader__.load({
         throw new Error(t('share.actionFailed'));
       }
 
-      // ---- 复制会话 ID：原有贡献，行为不变 ----
-      ctx.slots.inject(SLOT_NAME, () =>
-        ctx.slots.register(
-          {
-            name: SLOT_NAME,
-            id: COPY_SLOT_ID,
-            order: COPY_SLOT_ORDER,
-            locale: NS,
-            inject: (sessionId) => {
-              const store = createSnapshotStore(null);
-              const id = String(sessionId === undefined || sessionId === null ? '' : sessionId);
-              return {
-                hooks: { toast: store },
-                copy: () => {
-                  if (id === '') return;
-                  void writeClipboard(id).then((ok) => {
-                    store.set({
-                      tone: ok ? 'success' : undefined,
-                      text: ok ? t('toast.copied') : t('toast.copyFailed'),
-                      sequence: nextSequence++
-                    });
-                  });
-                },
-                // 只在序号仍然匹配时清空：Toast 自己也会超时调 onDone，那时用户可能
-                // 已经点了第二次，不该把新的那条一起清掉。
-                dismissToast: (sequence) => {
-                  const current = store.getSnapshot();
-                  if (current !== null && current.sequence === sequence) store.set(null);
-                }
-              };
-            }
-          },
-          SessionIdCopyButton
-        )
-      );
-
-      // ---- 分享会话：新增贡献 ----
+      // ---- 分享会话 ----
       ctx.slots.inject(SLOT_NAME, () =>
         ctx.slots.register(
           {

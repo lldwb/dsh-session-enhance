@@ -10,21 +10,23 @@
 
 ## 加载方式
 
-加载方式：常驻（理由：UI 类 + 诊断类——5 个界面组件常驻，5 个 `session_*` 诊断工具要求任意模式随时可用；约 6.5k 字符 schema 是"常驻里最贵但确实要随时可用"的一类）
+加载方式：常驻（理由：UI 类 + 诊断类——5 个界面组件常驻，4 个 `session_*` 会话查询工具与 `session_share` 要求随时可用）
 
-界面 / 设置页本身不占模型 schema；五个查询工具是「用户从界面复制一个会话 id 就要能立刻查」的诊断能力，藏到技能门控后面反而会被漏用，所以常驻。
+界面 / 设置页本身不占模型 schema；四个查询工具是「用户从界面复制一个会话 id 就要能立刻查」的诊断能力，藏到技能门控后面反而会被漏用，所以常驻。
+
+工具是否对某个会话可见由 Agent 预设决定：`chat` 预设只允许 `web_search` / `web_fetch`，本插件的 `session_*` / `session_share` 在 `chat` 会话中不可调用（会返回 `UNKNOWN_TOOL`）；需要这些能力请在 `standard` 等预设下使用（侧边提问从 `chat` 会话发起时会自动改用 `standard`，见「侧边提问」）。
 
 ## 五个组件
 
 | 组件（界面显示名） | Loader 行 id | Loader name | 提供什么 |
 |---|---|---|---|
-| 会话增强 | `dsh-session-enhance` | `dsh-session-enhance` | 标题栏「复制会话 ID」按钮；五个查询工具（`session_overview` / `session_grep` / `session_read` / `session_lookup` / `session_resume_subagents`）；官方「上下文已用」面板里的分级压缩动作 + 分级自动压缩；模型请求的两道流式超时（设置页「超时配置」）；**浏览器半（全部界面）都挂在这一行** |
+| 会话增强 | `dsh-session-enhance` | `dsh-session-enhance` | 四个查询工具（`session_overview` / `session_grep` / `session_read` / `session_lookup`）；官方「上下文已用」面板里的分级压缩动作 + 分级自动压缩；模型请求的两道流式超时（设置页「超时配置」）；**浏览器半（全部界面）都挂在这一行** |
 | 会话分享 | `dsh-session-enhance-share` | `dsh-session-enhance/share` | 标题栏分享按钮 + 工具 `session_share` + 免登录只读页 `/share/<token>` + RPC `/dsh-session-enhance` |
 | 中断重试 | `dsh-session-enhance-retry` | `dsh-session-enhance/retry` | 用户主动停止后 composer 右侧的「重试」按钮 + RPC `/dsh-session-enhance-retry`（pending / retry / diag） |
 | 侧边提问 | `dsh-session-enhance-sideask` | `dsh-session-enhance/sideask` | 右侧栏标签（页面型 + guide 卡片）、标题栏入口、选中文字后的「引用文本 / 侧边提问」合并弹层 + RPC `/dsh-session-enhance-sideask`（probe / create / setPreset / restore / forget） |
 | 谷峰插件 | `dsh-session-enhance-offpeak` | `dsh-session-enhance/offpeak` | 标题栏右上角的相位开关 + 新建会话页的开关 + Host 的 Agent hold 控制器 + RPC `/dsh-session-enhance-offpeak`（status / setEnabled / diag） |
 
-五个组件互相独立：只装 Host 半也能查会话；只装浏览器半也能复制 ID / 分享 / 中断重试 / 侧边提问 / 切谷峰开关。
+五个组件互相独立：只装 Host 半也能查会话；只装浏览器半也能分享 / 中断重试 / 侧边提问 / 切谷峰开关。会话 ID 的复制由官方 `ui-workspace` 提供（标题栏 `⋯` 菜单与侧栏会话菜单里的「复制会话 ID」）。
 
 **为什么第一行必须是精确包名**：浏览器半由 `@deepseek-ai/dsh-client-modules` 按 Loader 行收集，`locatePkgJson()` 只接受精确包名——`pkg/sub` 这种子路径 specifier 直接返回 `undefined`，那一行就不会有 client 半。所以携带 `client.js` 的那一行只能写 `dsh-session-enhance`；这也是唯一一行组件标题等于包根 `locale/`（即卡片标题「会话增强」）的原因。另外四行是子路径，各自有 `share/locale/`、`retry/locale/`、`sideask/locale/`、`offpeak/locale/`，所以能叫「会话分享」「中断重试」「侧边提问」「谷峰插件」。
 
@@ -48,11 +50,11 @@ dsh plugin add .
 
 ## 会话 ID 的三种写法
 
-同一个会话有三种合法写法，五个查询工具与 `session_share` 都认：
+同一个会话有三种合法写法，四个查询工具与 `session_share` 都认：
 
 | 写法 | 从哪来 | 例子 |
 |---|---|---|
-| `session-<uuid>` | 根会话的真实 id；「复制会话 ID」按钮复制的就是它 | `session-<uuid>` |
+| `session-<uuid>` | 根会话的真实 id；界面「复制会话 ID」复制的就是它（官方标题栏 `⋯` / 侧栏会话菜单提供） | `session-<uuid>` |
 | `<uuid>` | **子代理会话**的真实 id（没有前缀）；也是 `~/.dsh/sessions/…/subagents/<uuid>/` 的目录名 | `<uuid>` |
 | `dsh-session-session-<uuid>.zip` | 会话导出文件名（用 `@` 引用 zip 时就是它）；整条路径、带不带 `.zip` 都行 | `C:\Users\me\Downloads\dsh-session-session-<uuid>.zip` |
 
@@ -60,7 +62,7 @@ dsh plugin add .
 
 ## 工具
 
-五个组件一共注册 6 个工具。`session_lookup` 属于「会话增强」组件；`session_share` 属于「会话分享」组件；其余四个都在「会话增强」组件里。
+五个组件一共注册 5 个工具：`session_overview` / `session_grep` / `session_read` / `session_lookup` 属于「会话增强」组件，`session_share` 属于「会话分享」组件。重启后需要冷恢复子智能体时使用官方 `list_agents` + `send_message`（见下文）。
 
 ### 先概括、再检索、后精读：`session_overview` / `session_grep` / `session_read`
 
@@ -127,23 +129,18 @@ Agent 侧的分享入口，四个动作：
 
 `sessionId` 同样接受三种写法；归一化后分享记录落在真实 id 上。工具描述里写明**只有用户明确要求时才调用**。
 
-### `session_resume_subagents`
+### 重启后恢复子智能体：官方 `list_agents` → `send_message`
 
-重启或长任务中断之后，子智能体（`subagent` 工具派生的子会话、Agent Teams 的 teammate）的会话日志还在，但进程内的 Agent 已经没了。DSH 只允许**父级**对「直接可继续子级」发送 continuation 消息时冷恢复它；UI 直接打开子会话会被 `ApiSessionSubagentOwnership` 拒绝。本工具把这条通道交给模型。
+重启或长任务中断之后，子智能体的会话日志还在，但进程内的 Agent 已经没了。本插件不再提供自建的恢复工具；使用官方 `tool-subagent-control` 提供的两个工具：
 
-| 参数 | 必填 | 默认 | 含义 |
-|---|---|---|---|
-| `sessionId` | 否 | 当前会话 | 父会话（root / Lead），或要恢复的子会话 id |
-| `targets` | 否 | 全部 | 只恢复这些子会话 id / teammate 名字 |
-| `dryRun` | 否 | `false` | 只列出子智能体与状态，不发送恢复消息 |
+1. `list_agents({})`：列出调用方所在子代理树的全部可继续成员（含离线 `inactive` 目标；外部/一次性子代理不在其列）。
+2. `send_message({ agent: "<name 或 session id>", message: "（上一轮被中断。请从中断处继续完成，不要复述已完成的部分。）" })`：对 `inactive` 目标发送消息时，官方 subagent 服务会按子会话自己的 descriptor（preset、工具限制、模型）冷恢复它；只恢复目标，创建祖先保持离线。
 
-在父会话里调用（省略 `sessionId` 即恢复当前会话的全部离线子智能体；`dryRun: true` 先看清单）；要恢复某个具体子会话就把它的 id 传给 `sessionId`。**父会话必须在线**，否则返回 `PARENT_NOT_LIVE`（先打开父会话即可）。
-
-边界：恢复只发一条「继续」消息，不复制历史、不重建 agent——preset、工具限制、模型都由子会话自己的 descriptor 决定（这是官方冷恢复的语义）；外部（ACP / SDK / Codex / Claude Code）子级与一次性子代理不在可恢复范围内；单个父级下的在线子代理数量受 `maxActiveSubagents` 限制，超限返回 `ACTIVATION_LIMIT_REACHED`。
+调用方必须是在线的子代理树根或驻留的可继续子代理（父会话离线时无法发起）；单个父级下的在线子代理数量受 `maxActiveSubagents` 限制。`list_agents` / `send_message` 随 `tool-subagent-control` 出现在 `standard` 等预设中；`chat` 预设只允许网页工具，所以这两个官方工具在 `chat` 会话中同样不可用。
 
 ## 会话分享（界面与分享页）
 
-会话标题栏的**分享按钮**（复制按钮左侧）打开「分享会话」对话框：
+会话标题栏的**分享按钮**（官方「⋯」左侧）打开「分享会话」对话框：
 
 - 点「创建分享链接」→ 得到 `http://<host>:<port>/share/<token>`；可以「复制」、在浏览器里「打开」、或「下载 HTML」（`?download=1`，存成单文件，发给别人双击就能看）；
 - 「停止分享」两段式确认后立即失效（再访问 404）。
@@ -210,7 +207,9 @@ Agent 侧的分享入口，四个动作：
 
 所以侧边会话**不背**原会话的上下文预算，也不继承它的思考 / 工具轨迹；需要哪些上文由模型按问题自己检索。提示词可见、可编辑（预填不自动发送），用户在其后补上问题即可。
 
-**只读**：Host 侧创建会话后立刻 `permissionPresets.setPreset({ sessionId, preset: 'read-only' })`。**fail-closed**：只读切不上就把刚建的会话归档并报错，绝不留下一个可写的「临时」会话。只读模式下写文件 / 跑改文件的命令会被宿主沙箱拒绝；模型请求提权时走审批，默认拒绝。
+**Agent 预设的选择**：普通预设沿用原会话的 Agent 预设；若原会话使用 `chat`（该预设通过 `tool-registry-native.allow` 只允许 `web_search` / `web_fetch`），或原预设显式限制的工具名单不包含 `session_overview` / `session_grep` / `session_read` / `session_lookup`，侧边会话改用 `standard` 预设，让提示词点名的会话查询工具真实可见（仍立即切只读）。当前部署没有可用 `standard` 预设时返回 `PRESET_LACKS_SESSION_TOOLS` 并拒绝创建，不留下不可用的临时会话。`chat` 预设的会话里本插件工具本身不可调用（返回 `UNKNOWN_TOOL`）。
+
+**只读**：Host 侧创建会话后立刻执行官方 `/permission read-only` 命令。**fail-closed**：只读切不上就把刚建的会话归档并报错，绝不留下一个可写的「临时」会话。只读模式下写文件 / 跑改文件的命令会被宿主沙箱拒绝；模型请求提权时走审批，默认拒绝。
 
 **关闭即归档，保留即普通会话**：
 
@@ -427,7 +426,7 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 
 即：高峰 = 工作日 09:00–12:00、14:00–18:00（法定节假日除外）；午休、夜间、周末、法定节假日全天都是空闲（调休补班的周六 / 周日仍按周末算空闲，官方口径就是「周一至周五」）。组件内置两年（2026 + 2027）法定节假日表：元旦 01-01..01-03、春节 02-15..02-23、清明 04-04..04-06、劳动 05-01..05-05、端午 06-19..06-21、中秋 09-25..09-27、国庆 10-01..10-07 等。跨年后不需要改代码：`autoHolidays`（默认开）会自动抓取次年安排并缓存；也可以手动在配置页更新 `holidays`（或清空表示不豁免节假日）。
 
-**标题栏开关**（槽位 `conversation.session.header.utilities`，order `-12`，落在分享 / 复制按钮左侧；官方 `Pill` + `Tooltip` 形制）：
+**标题栏开关**（槽位 `conversation.session.header.utilities`，order `-12`，落在分享按钮左侧；官方 `Pill` + `Tooltip` 形制）：
 
 - 内部始终显示**相位 + 倒计时**：高峰 = 太阳 +「高峰」+ 倒计时（橙色），空闲 = 弯月 + 星 +「空闲」+ 倒计时（绿色）；
 - 倒计时口径：>1h `3h05m`、1min~1h `12m34s`、<1min `37s`（省略 `0m`）；剩余 ≤60s 加 emoji 并带呼吸动效——高峰→空闲（即将恢复）用 `🎉 57s` / ≤10s `🎊 8s`，空闲→高峰（即将暂停）用 `⏳ 57s` / ≤10s `⏰ 8s`；
@@ -448,7 +447,7 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 
 **子代理也算「该会话」**：沿 `session.header.parentSession` 向上，任一祖先会话启用了谷峰，子树里的 live Agent 一并被 hold / cancel；祖先会话即使已经关闭（没有 live Agent），只要它的开关记录仍是启用，子代理也照样被覆盖；禁用父会话时子树一起释放。子智能体的开关是**只读**的（`session.header.origin === 'subagent'` 的会话同步主会话状态，`enabledSource: 'parent'`、`inheritedFrom` 指向直接父会话，chip 置灰不可点，直接调 `setEnabled` 会返回 `READ_ONLY_INHERITED`）；普通 fork（有 `parentSession` 但不是 `origin: subagent`）不受影响。
 
-**子代理与主会话一样「暂停 → 自动恢复」**：高峰被打断的那个回合（`interrupted`）在**两种时机**都会自动续跑，不需要父智能体去 `session_resume_subagents` 善后——① **进入空闲时段**（`reconcile` 遍历所有被覆盖的 Agent）；② **关闭谷峰开关**（`setEnabled(false)` 释放 hold 后，对「运行中被 cancel、没有 hold」的会话同样唤醒）。
+**子代理与主会话一样「暂停 → 自动恢复」**：高峰被打断的那个回合（`interrupted`）在**两种时机**都会自动续跑，不需要父智能体手动冷恢复子智能体善后——① **进入空闲时段**（`reconcile` 遍历所有被覆盖的 Agent）；② **关闭谷峰开关**（`setEnabled(false)` 释放 hold 后，对「运行中被 cancel、没有 hold」的会话同样唤醒）。
 
 > **恢复顺序与「中断重试」组件一致**：**先试官方 continuation**（历史里是紧凑的「已请求继续生成」）；官方不可用才 `agent.followup(...)` —— 被高峰暂停打断的会话发一条**写明原因**的消息（「上一轮因谷峰「高峰暂停」而被中断，不是失败。现在高峰已结束，请从中断处继续完成…」），只是排队提示则发空 retry 消息。
 
@@ -465,7 +464,7 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 - 停用**会话分享** → 标题栏分享按钮换成隐藏占位（`data-session-share="disabled"`）；
 - 停用**中断重试** → composer 右侧的重试按钮换成隐藏占位（`data-interrupted-retry="hidden"`）；
 - 停用**谷峰插件** → 标题栏开关换成隐藏占位（`data-offpeak-hidden="disabled"`，不渲染 `data-dsh-offpeak-button`），Host 释放该会话的 hold，会话立即恢复正常运行；
-- 停用**会话增强**（第一行）→ 浏览器半的四块界面（分享 / 复制 / 中断重试 / 谷峰开关）随 client 半一起消失，五个查询工具也不可用；
+- 停用**会话增强**（第一行）→ 浏览器半的界面（分享 / 中断重试 / 谷峰开关 / 侧边提问等）随 client 半一起消失，四个查询工具也不可用；
 - 重新启用后（桌面版重开应用 / 浏览器版刷新页面），按钮自动回来（探测只做一次，不写任何持久缓存）。
 
 ## 配置
@@ -560,7 +559,7 @@ node scripts/repair-missing-attachments.mjs "<同上>" --apply --dsh-home "D:\ds
 ## 仓库结构与开发
 
 ```text
-index.js                组件①「会话增强」Host 半：五个查询工具 + 上下文 RPC + 分级压缩驱动
+index.js                组件①「会话增强」Host 半：四个查询工具 + 上下文 RPC + 分级压缩驱动
 share/index.js          组件②「会话分享」Host 半：session_share + /share 路由 + 分享 RPC
 retry/index.js          组件③入口：中断监听 + RPC 通道
 offpeak/index.js        组件④入口：hold 控制器 + RPC 通道 + 节假日自动更新；Config 五字段

@@ -246,6 +246,67 @@ test('eventTextOf 能读出消息 / 工具调用 / 工具结果 / 标题 / 回�
   assert.equal(eventTextOf(undefined), '');
 });
 
+test('无 description 的 bash tool/call：事件文本、概览统计与窗口读取均正常', async () => {
+  // DSH 0.3.0-rc.4 起 tool-bash 执行层允许省略 description（模型 schema 仍要求它）：
+  // 夹具只有 command，解析/统计/读取不得依赖 description。
+  const events = [
+    { seq: 1, type: 'tool/call', time: 1_700_020_001_000, data: { name: 'bash', arguments: '{"command":"ls"}' } },
+    { seq: 2, type: 'tool/result', time: 1_700_020_002_000, data: { message: { content: [{ type: 'text', text: 'total 0' }] } } },
+  ];
+  const surface = { inheritedEventCount: 0, capturedThroughSeq: 2, events };
+  assert.equal(eventTextOf(events[0]), '工具调用 bash {"command":"ls"}');
+  assert.doesNotMatch(eventTextOf(events[0]), /description/);
+  const stats = sessionStatsOf(surface);
+  assert.equal(stats.toolCalls, 1);
+  assert.equal(stats.toolResults, 1);
+  const query = fakeQuery({
+    async readSurface() {
+      return surface;
+    },
+    async readSession() {
+      return { session: ROOT, inheritedEventCount: 0, events };
+    },
+    async readEvent({ seq, before = 0, after = 0 }) {
+      const startSeq = Math.max(0, seq - before);
+      const endSeq = seq + after;
+      return {
+        session: ROOT,
+        inheritedEventCount: 0,
+        target: events.find((event) => event.seq === seq),
+        events: events.filter((event) => event.seq >= startSeq && event.seq <= endSeq),
+        startSeq,
+        endSeq,
+      };
+    },
+  });
+  const overview = await overviewSession({
+    sessionQuery: query,
+    sessionId: 'session-root',
+    currentId: '',
+    related: false,
+    recentLimit: 2,
+  });
+  assert.equal(overview.ok, true);
+  assert.equal(overview.stats.toolCalls, 1);
+  assert.equal(overview.stats.toolResults, 1);
+  assert.match(overview.summary, /工具调用 1 次 · 工具结果 1 条/);
+  assert.doesNotMatch(overview.summary, /description/);
+  assert.deepEqual(validateValue(overview, overviewSchema()), []);
+  const window = await readSessionWindow({
+    sessionQuery: query,
+    sessionId: 'session-root',
+    seq: 1,
+    before: 0,
+    after: 1,
+  });
+  assert.equal(window.ok, true);
+  const target = window.events.find((event) => event.isTarget === true);
+  assert.match(target.text, /工具调用 bash/);
+  assert.match(target.text, /"command":"ls"/);
+  assert.doesNotMatch(target.text, /description/);
+  assert.deepEqual(validateValue(window, readSchema()), []);
+});
+
 test('titleFromSurface / taskFromSurface 从表层事件里就近取', () => {
   const surface = rootSurface();
   assert.equal(titleFromSurface(surface), 'rc.2 适配与出包');

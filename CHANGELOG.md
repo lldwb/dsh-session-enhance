@@ -3,6 +3,14 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.0.1 — 2026-12-18
+
+### 适配 DSH 0.3.0-rc.4：无 description 的 bash 调用解析回归 + 过时注释修正
+
+- **测试夹具**：DSH 0.3.0-rc.4 起 tool-bash 执行层允许省略 `description`（模型 schema 仍要求它）。`test/inspect.test.mjs` 新增 `{"command":"ls"}`（无 `description`）的 `bash` `tool/call` 夹具，断言 `eventTextOf`、`sessionStatsOf`、`overviewSession`（统计 + 摘要 + schema 校验）与 `readSessionWindow` 均正常可读、不依赖 `description`；`test/summarizer.test.mjs` 新增同类 `tool-call` 块夹具，断言 `formatMessage` / `formatTranscript` 与 `shapeToolCallArguments` 正常进入压缩 transcript，不要求也不补造 `description`。
+- **注释修正（仅注释，无行为变化）**：`lib/context/host.mjs` 文件头原写「为什么不用官方 `/compact` 命令」，与实际实现相反；改为说明手动压缩首选执行官方 `/compact` 命令（`ctx.commands.execute(agent, '/compact', [], signal)`，写 `command/run` 与 `command/done`），仅在命令未注册时回退 `ctx.compaction.compactNow()`，与实现及 README 一致。
+- **验证**：`node --test "test/**/*.test.mjs"` **561/561 通过**（新增 2 条）；`check-tool-names`、`check-client-bundle`、`check-plugin-locale`、`check-plugin-lint` 全部通过（lint 扫描 93 个源文件 0 问题）。
+
 ## 2.0.0 — 2026-12-17
 
 ### 破坏性变更：删除与 DSH 本体重复的复制 ID 按钮与 `session_resume_subagents` 工具（DSH 0.3.0-rc.3 适配）

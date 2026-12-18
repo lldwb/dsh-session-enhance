@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { shapeToolCallArguments } from '../lib/compact/shape.mjs';
 import { isOverflowFailure } from '../lib/compact/overflow.mjs';
 import {
   DEFAULT_INSTRUCTION_RESERVE_TOKENS,
@@ -106,6 +107,30 @@ test('summarizer：formatMessage 保留角色与工具语义', () => {
   assert.equal(formatMessage({ role: 'tool', content: [{ type: 'text', text: 'ok' }] }), '[tool result]\nok');
   assert.equal(formatMessage(textMessage('user', '   ')), '');
   assert.equal(formatMessage({ role: 'assistant', content: [{ type: 'image', ref: 'x' }] }), '[assistant]\n[image omitted]');
+});
+
+test('summarizer：无 description 的 bash tool-call 正常进入压缩 transcript', () => {
+  // DSH 0.3.0-rc.4 起 tool-bash 执行层允许省略 description：transcript 只读
+  // tool-call 的 name/arguments，不得要求或补造 description 字段。
+  const block = { type: 'tool-call', name: 'bash', arguments: '{"command":"ls"}' };
+  const formatted = formatMessage({ role: 'assistant', content: [block] });
+  assert.equal(formatted, '[assistant]\n[tool-call bash] {"command":"ls"}');
+  assert.doesNotMatch(formatted, /description/);
+  const transcript = formatTranscript([
+    { role: 'user', content: [{ type: 'text', text: '列一下目录' }] },
+    { role: 'assistant', content: [block] },
+    { role: 'tool', content: [{ type: 'text', text: 'total 0' }] },
+  ]);
+  assert.equal(transcript.lines.length, 3);
+  assert.equal(transcript.lines[1], '[assistant]\n[tool-call bash] {"command":"ls"}');
+  assert.equal(transcript.lines[2], '[tool result]\ntotal 0');
+  assert.equal(transcript.chars, transcript.lines.reduce((sum, line) => sum + line.length, 0));
+  // 超过参数上限时仍按字段瘦身，不凭空增加 description
+  const longCommand = 'x'.repeat(2_000);
+  const shaped = shapeToolCallArguments(JSON.stringify({ command: longCommand }));
+  assert.ok(shaped.length <= 800, `shaped length ${shaped.length}`);
+  assert.deepEqual(Object.keys(JSON.parse(shaped)), ['command']);
+  assert.match(shaped, /chars omitted/);
 });
 
 test('summarizer：formatTranscript 跳过空消息并统计字符', () => {

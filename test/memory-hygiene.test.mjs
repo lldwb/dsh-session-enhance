@@ -11,6 +11,7 @@ import test from 'node:test';
 import {
   breakDomainSnapshotRetention,
   createMemoryHygieneController,
+  domainRetentionSupported,
   installMemoryHygiene,
   selectColdLogDeletes,
   selectProjectionKeysToDelete,
@@ -111,6 +112,42 @@ test('breakDomainSnapshotRetention 替换 onClosed 且保持原清理语义', ()
   assert.equal(breakDomainSnapshotRetention(null), 0);
   assert.equal(breakDomainSnapshotRetention({}), 0);
   assert.equal(breakDomainSnapshotRetention({ domains: new Map(), reserved: [] }), 0);
+});
+
+test('breakDomainSnapshotRetention 在 Cordis 同款 Proxy 形态下仍替换并生效', () => {
+  const legacy = () => {
+    throw new Error('old closure must not be called');
+  };
+  const target = { onClosed: legacy };
+  // 模拟 Cordis：每次读取方法返回一个新的函数包装；赋值落到 raw target。
+  const domainProxy = new Proxy(target, {
+    get(obj, prop) {
+      const value = obj[prop];
+      if (typeof value !== 'function') return value;
+      return function proxiedMethod(...args) {
+        return value.apply(obj, args);
+      };
+    },
+    set(obj, prop, value) {
+      obj[prop] = value;
+      return true;
+    },
+  });
+  const rawFacility = { domains: new Map([['alpha', domainProxy]]), reserved: new Set(['alpha']) };
+  const facilityProxy = new Proxy(rawFacility, {
+    get(obj, prop) {
+      const value = obj[prop];
+      return typeof value === 'function' ? (...args) => value.apply(obj, args) : value;
+    },
+  });
+  assert.equal(domainRetentionSupported(facilityProxy), true);
+  assert.equal(domainRetentionSupported(null), false);
+  assert.equal(breakDomainSnapshotRetention(facilityProxy), 1);
+  assert.notEqual(target.onClosed, legacy, 'raw target 上的旧闭包必须被替换');
+  // 经 Proxy 再读回的是新包装函数；调用应执行清理而非旧闭包。
+  domainProxy.onClosed();
+  assert.equal(rawFacility.domains.has('alpha'), false);
+  assert.equal(rawFacility.reserved.has('alpha'), false);
 });
 
 test('控制器：启动清理投影缓存与冷日志缓存、替换域闭包', async () => {
@@ -253,6 +290,31 @@ test('控制器：服务缺失或形态异常时安全 no-op', async () => {
   const stats = await controller.sweep('interval');
   assert.equal(stats.sweeps, 1);
   assert.ok(warns.some((m) => m.includes('projection cache prune failed')));
+  assert.match(stats.lastWarning, /projection cache prune failed/);
+  assert.ok(stats.warningCount >= 1);
+});
+
+test('控制器：storageDomain 形态不符时诊断 retentionSupported=false 且只 warn 一次', async () => {
+  const warns = [];
+  const controller = createMemoryHygieneController({
+    getSessions: () => ({ list: () => [] }),
+    getProjectionCache: () => ({ table: makeFakeTable([]) }),
+    getStorageDomain: () => ({ domains: 'not-a-map', reserved: new Set() }),
+    getPersistence: () => ({ coldLogMemo: new Map() }),
+    logger: { warn: (m) => warns.push(m), info: () => {} },
+    now: () => 10,
+    getMemoryUsage: () => ({ heapUsed: 1 }),
+    getHeapLimit: () => 1000,
+  });
+  const first = await controller.sweep('startup');
+  assert.equal(first.retentionSupported, false);
+  assert.equal(first.warningCount, 1);
+  assert.match(first.lastWarning, /storageDomain shape unsupported/u);
+  const second = await controller.sweep('interval');
+  assert.equal(second.retentionSupported, false);
+  assert.equal(second.warningCount, 1, '同一形态故障不重复告警');
+  assert.equal(warns.filter((m) => m.includes('storageDomain shape unsupported')).length, 1);
+  assert.equal(controller.snapshot().lastWarning, first.lastWarning);
 });
 
 test('installMemoryHygiene 接线：注入服务并暴露诊断', () => {

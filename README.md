@@ -56,9 +56,13 @@ dsh plugin add .
 - **删除非存活会话的投影缓存**：`sessionProjectionCache` 只保留当前存活会话的 `session_projcache` 记录，其余按 250 条一批删除；冷会话下次打开时重放日志并重建缓存，会话内容不受影响。
 - **清理整日志交接缓存**：`sessionPersistence.coldLogMemo` 中超过 15 秒的条目会被删除；它只服务 observe→resume 的短暂交接，删除最多让下一次读取重放一次日志。
 - **堆压力保护**：堆使用达到上限 80% 时立即执行本轮清理并强制 GC、打 warn；达到 92% 时清空交接缓存。
-- **诊断**：`context/diag` 的 `memoryHygiene` 字段给出 `active`、`sweeps`、`patchedDomains`、`removedRecords`、`removedColdLogs`、`gcRuns`、`lastHeapUsedMb`、`heapLimitMb`、`lastHeapRatio` 等快照。
+- **诊断**：`context/diag` 的 `memoryHygiene` 字段给出 `active`、`sweeps`、`patchedDomains`、`removedRecords`、`removedColdLogs`、`gcRuns`、`lastHeapUsedMb`、`heapLimitMb`、`lastHeapRatio`、`retentionSupported`、`warningCount`、`lastWarning` 等快照。
 
-服务或内部字段缺失时，对应步骤自动跳过并只 warn，不影响其它功能。可在 profile 的 `cordis.patch.yml` 里给 `dsh-session-enhance` 行配置 `memoryHygiene: false` 关闭。
+服务或内部字段缺失时，对应步骤自动跳过并只 warn，不影响其它功能；若 `storageDomain` 的内部形态变化（`domains` / `reserved` 不再可识别），诊断会给出 `retentionSupported: false` 并 warn 一次，而不是静默失效。
+
+开关位于「设置 → 插件 → 已安装 → 会话增强 → 宿主内存卫生」（Host 保存后下一轮巡检生效，无需重启）；也可在 profile 的 `cordis.patch.yml` 里给 `dsh-session-enhance` 行配置 `memoryHygiene: false`。仅建议排查问题时关闭。
+
+**已知边界**：本模块清理的是可重建缓存与快照保留，**不缩小仍在活跃的大会话自身的事件日志**；跨天超大会话仍应分阶段或开新会话，必要时重启宿主释放瞬态堆。冷会话在缓存被清理后首次打开需要重放一次日志（更慢但不丢数据）。
 
 ## 会话 ID 的三种写法
 
@@ -490,7 +494,7 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 | `compactRatio` | `0.8` | L2 深度压缩阈值 |
 | `streamFirstByteTimeoutMs` | `60000` | 流式首字节超时（毫秒）：请求开始 → 第一个数据块的最长等待，界面按秒显示，范围 1–120 秒（volatile） |
 | `streamIdleTimeoutMs` | `120000` | 流式静默超时（毫秒）：两个数据块之间的最大间隔，界面按秒显示，范围 60–600 秒，`0` = 关闭（volatile） |
-| `memoryHygiene` | `true` | 宿主内存卫生开关：每 15 秒巡检清理可重建缓存与解除存储域快照引用（volatile，通过 profile 补丁配置；`false` 关闭） |
+| `memoryHygiene` | `true` | 宿主内存卫生开关：每 15 秒巡检清理可重建缓存与解除存储域快照引用（volatile，设置页「宿主内存卫生」或 profile 补丁可关；`false` 关闭） |
 
 设置页的「超时配置」区块按**秒**显示、按毫秒写入这两项；profile 补丁里直接写毫秒即可。
 

@@ -3,6 +3,16 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.1.1 — 2026-12-21
+
+### 内存卫生可观测/设置页加固 + 插件开发复盘文档
+
+- **设置页开关**：`client.js` 增加 `memoryHygiene` 布尔字段（`SettingsFormModel`、投影状态、中英文词典与 `plugin-config-session-enhance-memory-hygiene` 开关行），用户可在「设置 → 插件 → 已安装 → 会话增强 → 宿主内存卫生」关闭/恢复，不再只依赖 profile 补丁；保存后下一轮巡检按新值执行。
+- **诊断与降级显式化**：`lib/memory-hygiene.mjs` 新增 `domainRetentionSupported()`，`context/diag.memoryHygiene` 增报 `retentionSupported`、`warningCount`、`lastWarning`；同一连续警告去重不刷屏；`storageDomain` 内部形态不再匹配时只 warn 一次并标记 `retentionSupported=false`，避免未来 DSH 升级后快照保留修复静默失效。
+- **回归补强**：新增 Cordis 同款 Proxy 形态的 `breakDomainSnapshotRetention` 测试（`onClosed` 赋值落 raw target、经 Proxy 调用仍清理表），以及 `storageDomain` 形态不符只告警一次、`lastWarning`/`retentionSupported` 诊断断言；设置卡片渲染测试覆盖新开关与字段写回。
+- **文档**：`README` 补充设置页开关、`retentionSupported` 诊断与已知边界（不缩小活跃大会话自身日志）；`package.json` 描述与 `locale/en.json` / `zh.json` 同步写入宿主内存卫生能力；新增 `docs/retrospective-2.1.1.md` 汇总插件开发史的事故、根因与可迁移经验。
+- **验证**：`node --test "test/**/*.test.mjs"` **572/572 通过**（新增 Cordis Proxy 形态与 `storageDomain` 形态告警两条）；`check-plugin-lint` / `check-plugin-locale` / `check-tool-names` / `check-client-bundle` / `check-provider-configs` 全部通过；真实 Loader web UI 沙箱确认设置页显示「宿主内存卫生」开关（默认开）、关闭并保存后 `cordis.patch.yml` 写入 `memoryHygiene: false`，插件详情显示 2.1.1 且五个组件运行中（截图已人工查看）。
+
 ## 2.1.0 — 2026-12-21
 
 ### 宿主内存卫生：清理可重建缓存并解除存储域快照保留

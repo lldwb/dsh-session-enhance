@@ -188,10 +188,13 @@ window.__ModuleLoader__.load({
 
       // 设置页：自动压缩
       'settings.title': 'Session Enhance',
-      'settings.summary': 'Tiered context compaction, the auto-compaction toggle, and model-request timeouts.',
+      'settings.summary': 'Tiered context compaction, the auto-compaction toggle, host memory hygiene, and model-request timeouts.',
       'settings.autoCompact': 'Auto compaction',
       'settings.autoCompactHint':
         'When on, before every model request: at 60% of the effective context window, oversized tool results are pruned in one batch (no model call); at 80%, older history is pruned and summarized in one transaction, so the prefix cache breaks only once. When off, only manual compaction runs.',
+      'settings.memoryHygiene': 'Host memory hygiene',
+      'settings.memoryHygieneHint':
+        'When on, every 15 seconds the host releases rebuildable caches: stale projection-cache records of non-live sessions, expired cold-log handoff entries, and storage-domain snapshot references; at 80% heap it forces a GC and warns. Cold sessions replay their log once when reopened. Turn off only for debugging.',
       'settings.timeoutsTitle': 'Timeout configuration',
       'settings.firstByteTimeout': 'Streaming first-byte timeout',
       'settings.firstByteTimeoutHint':
@@ -319,10 +322,13 @@ window.__ModuleLoader__.load({
 
       // 设置页：自动压缩
       'settings.title': '会话增强',
-      'settings.summary': '分级上下文压缩、自动压缩开关与模型请求超时。',
+      'settings.summary': '分级上下文压缩、自动压缩开关、宿主内存卫生与模型请求超时。',
       'settings.autoCompact': '自动压缩',
       'settings.autoCompactHint':
         '开启后，每次模型请求前：有效上下文窗口用到 60% 时，把所有超大工具输出一次性批量清理（不调用模型）；用到 80% 时，先清理再摘要较早历史，两者在同一个事务里完成，只断一次前缀缓存。关闭时只保留手动压缩。',
+      'settings.memoryHygiene': '宿主内存卫生',
+      'settings.memoryHygieneHint':
+        '开启后每 15 秒清理可重建缓存：非存活会话的投影缓存记录、过期的整日志交接缓存、存储域快照残留引用；堆用水位达到 80% 时强制回收并告警。冷会话再次打开会重放一次日志（稍慢）。仅排查问题时关闭。',
       'settings.timeoutsTitle': '超时配置',
       'settings.firstByteTimeout': '流式首字节超时',
       'settings.firstByteTimeoutHint': '等待首个数据块的最大时间，范围 1-120 秒，默认 60 秒',
@@ -380,6 +386,8 @@ window.__ModuleLoader__.load({
 
     /** 自动压缩开关的配置字段名（与 Host 半 `Config` 一致）。 */
     const AUTO_COMPACT_FIELD = 'autoCompact';
+    /** 宿主内存卫生开关的配置字段名（与 Host 半 `Config` 一致）。 */
+    const MEMORY_HYGIENE_FIELD = 'memoryHygiene';
 
     /**
      * 「超时配置」区块的两个字段名（与 Host 半 `Config` 一致）。
@@ -3213,6 +3221,17 @@ window.__ModuleLoader__.load({
               onEdit: (next) => props.edit(AUTO_COMPACT_FIELD, next ? 'true' : 'false'),
               onReset: () => props.resetField(AUTO_COMPACT_FIELD)
             }),
+            jsx(AutoCompactToggleRow, {
+              id: 'plugin-config-session-enhance-memory-hygiene',
+              t,
+              label: t('settings.memoryHygiene'),
+              hint: t('settings.memoryHygieneHint'),
+              checked: state.memoryHygiene?.text !== 'false',
+              overridden: state.memoryHygiene?.overridden === true,
+              disabled: !state.writable,
+              onEdit: (next) => props.edit(MEMORY_HYGIENE_FIELD, next ? 'true' : 'false'),
+              onReset: () => props.resetField(MEMORY_HYGIENE_FIELD)
+            }),
             jsx(TimeoutConfiguration, {
               t,
               state,
@@ -3232,6 +3251,7 @@ window.__ModuleLoader__.load({
       constructor(scope) {
         this.form = new P.SettingsFormModel(scope, [
           settingsBooleanField(AUTO_COMPACT_FIELD),
+          settingsBooleanField(MEMORY_HYGIENE_FIELD),
           settingsTimeoutField(STREAM_FIRST_BYTE_FIELD, 1, 120, false),
           settingsTimeoutField(STREAM_IDLE_FIELD, 60, 600, true)
         ]);
@@ -3247,6 +3267,7 @@ window.__ModuleLoader__.load({
         return {
           ...this.form.shell(),
           autoCompact: this.form.field(AUTO_COMPACT_FIELD),
+          memoryHygiene: this.form.field(MEMORY_HYGIENE_FIELD),
           firstByteTimeout: this.form.field(STREAM_FIRST_BYTE_FIELD),
           idleTimeout: this.form.field(STREAM_IDLE_FIELD)
         };

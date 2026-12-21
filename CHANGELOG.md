@@ -3,6 +3,15 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.1.0 — 2026-12-21
+
+### 宿主内存卫生：清理可重建缓存并解除存储域快照保留
+
+- **根因**：DSH desktop Host 是单个 Node 进程（V8 堆上限约 4.19GiB）。官方 `DomainFacility.open()` 创建的 `onClosed` 闭包会保留该次 `loadAll()` 的词法环境（含 `session_projcache` 全部记录的 `tables` 快照），即使记录已从域表删除也不会释放；叠加 `sessionProjectionCache` 启动时全量载入 `session_projcache` 与 `coldLogMemo` 的整日志交接缓存，跨天大会话并发时触发 `FATAL ERROR: ... JavaScript heap out of memory`（exit 134）。
+- **新增 `lib/memory-hygiene.mjs`**（默认开启，`memoryHygiene: true`，volatile）：启动立即执行、此后每 15 秒巡检——替换 `storageDomain` 各域 `onClosed` 为只捕获设施与域名的等价清理函数；删除 `sessionProjectionCache.table` 中非存活会话记录（250 条/批）；删除 `coldLogMemo` 中超过 15 秒的条目；堆使用 ≥80% 强制 GC 并 warn、≥92% 清空交接缓存。所有步骤做能力探测与异常隔离，失败只 warn。
+- **接线**：`index.js` 注入 `sessions` / `sessionProjectionCache` / `storageDomain` / `sessionPersistence`，Config 新增 `memoryHygiene`；`context/diag` 增加 `memoryHygiene` 诊断快照；README 补充「宿主内存卫生」与配置说明。
+- **验证**：`node --test "test/**/*.test.mjs"` **569/569 通过**（新增 `test/memory-hygiene.test.mjs` 8 条）；真实 Loader web 沙箱（复制真实 338.7MB / 3367 条 `session_projcache`）安装此版本后，启动巡检把可读缓存记录清到仅 1 条存活会话，宿主进程 WS 280.9MB / Priv 219.6MB（同缓存无清理对照：WS 818.8MB，`heapUsed` 317.1MB；解除闭包 + 删除记录 + GC 后 `heapUsed` 69.9MB）。
+
 ## 2.0.1 — 2026-12-18
 
 ### 适配 DSH 0.3.0-rc.4：无 description 的 bash 调用解析回归 + 过时注释修正

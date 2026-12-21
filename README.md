@@ -1,6 +1,6 @@
 # 会话增强 · dsh-session-enhance
 
-**一个插件包，五个可单独启停的组件**，补齐 DSH 里「会话」这一层的能力：按 ID 查看任意会话与它的整棵子代理树、对长会话做概览 / 检索 / 定点精读、把会话分享成免登录只读链接、用户主动停止的一轮可以重试、在右侧栏开一个临时只读的「侧边提问」会话、以及按 DeepSeek 官方空闲 / 高峰时段自动暂停与恢复的「谷峰插件」。第一个组件还带**分级上下文压缩**（自动 / 手动，设置页可开关）与**模型请求的两道流式超时**（首字节 / 静默，设置页「超时配置」）。
+**一个插件包，五个可单独启停的组件**，补齐 DSH 里「会话」这一层的能力：按 ID 查看任意会话与它的整棵子代理树、对长会话做概览 / 检索 / 定点精读、把会话分享成免登录只读链接、用户主动停止的一轮可以重试、在右侧栏开一个临时只读的「侧边提问」会话、以及按 DeepSeek 官方空闲 / 高峰时段自动暂停与恢复的「谷峰插件」。第一个组件还带**分级上下文压缩**（自动 / 手动，设置页可开关）、**模型请求的两道流式超时**（首字节 / 静默，设置页「超时配置」）与**宿主内存卫生**（默认开启，定期释放可重建缓存）。
 
 给谁用：在 DSH（DeepSeek Harness）里跑长任务、需要复盘历史会话、需要把会话发给别人看、或想让会话只在空闲时段跑的人。
 
@@ -47,6 +47,18 @@ dsh plugin add .
 - **Host 半**（`index.js` / `lib/**` / Loader 行结构）：重启 DSH（桌面版完全退出后重开；`dsh web` 场景重启服务）。
 - **浏览器半**（`client.js`）：桌面版界面上没有「刷新」按钮，但窗口有焦点时按 **F12** 打开 DevTools，在 Console 执行 `location.reload()`（或焦点留在 DevTools 里按 Ctrl+R）即可从磁盘重拉 `client.js`，不重启宿主、不中断会话与子代理。`dsh web` 场景直接刷新页面。
 - 只改词典 / 纯数据：重载或重开应用后生效。
+
+## 宿主内存卫生
+
+「会话增强」的 Host 半默认开启内存卫生巡检（启动立即跑一次，此后每 15 秒一次；`memoryHygiene` 可关），只清理派生缓存，不删除会话事件、附件或用户配置：
+
+- **解除存储域快照残留**：把 `storageDomain` 每个域的 `onClosed` 闭包替换为只捕获设施与域名的等价函数，使 `loadAll()` 得到的快照不再被原闭包长期保留；域关闭时仍会从 `domains` / `reserved` 释放名字。
+- **删除非存活会话的投影缓存**：`sessionProjectionCache` 只保留当前存活会话的 `session_projcache` 记录，其余按 250 条一批删除；冷会话下次打开时重放日志并重建缓存，会话内容不受影响。
+- **清理整日志交接缓存**：`sessionPersistence.coldLogMemo` 中超过 15 秒的条目会被删除；它只服务 observe→resume 的短暂交接，删除最多让下一次读取重放一次日志。
+- **堆压力保护**：堆使用达到上限 80% 时立即执行本轮清理并强制 GC、打 warn；达到 92% 时清空交接缓存。
+- **诊断**：`context/diag` 的 `memoryHygiene` 字段给出 `active`、`sweeps`、`patchedDomains`、`removedRecords`、`removedColdLogs`、`gcRuns`、`lastHeapUsedMb`、`heapLimitMb`、`lastHeapRatio` 等快照。
+
+服务或内部字段缺失时，对应步骤自动跳过并只 warn，不影响其它功能。可在 profile 的 `cordis.patch.yml` 里给 `dsh-session-enhance` 行配置 `memoryHygiene: false` 关闭。
 
 ## 会话 ID 的三种写法
 
@@ -478,6 +490,7 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 | `compactRatio` | `0.8` | L2 深度压缩阈值 |
 | `streamFirstByteTimeoutMs` | `60000` | 流式首字节超时（毫秒）：请求开始 → 第一个数据块的最长等待，界面按秒显示，范围 1–120 秒（volatile） |
 | `streamIdleTimeoutMs` | `120000` | 流式静默超时（毫秒）：两个数据块之间的最大间隔，界面按秒显示，范围 60–600 秒，`0` = 关闭（volatile） |
+| `memoryHygiene` | `true` | 宿主内存卫生开关：每 15 秒巡检清理可重建缓存与解除存储域快照引用（volatile，通过 profile 补丁配置；`false` 关闭） |
 
 设置页的「超时配置」区块按**秒**显示、按毫秒写入这两项；profile 补丁里直接写毫秒即可。
 

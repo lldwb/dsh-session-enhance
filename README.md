@@ -1,6 +1,6 @@
 # 会话增强 · dsh-session-enhance
 
-**一个插件包，五个可单独启停的组件**，补齐 DSH 里「会话」这一层的能力：按 ID 查看任意会话与它的整棵子代理树、对长会话做概览 / 检索 / 定点精读、把会话分享成免登录只读链接、用户主动停止的一轮可以重试、在右侧栏开一个临时只读的「侧边提问」会话、以及按 DeepSeek 官方空闲 / 高峰时段自动暂停与恢复的「谷峰插件」。第一个组件还带**分级上下文压缩**（自动 / 手动，设置页可开关）、**模型请求的两道流式超时**（首字节 / 静默，设置页「超时配置」）与**宿主内存卫生**（默认开启，定期释放可重建缓存）。
+**一个插件包，六个可单独启停的组件**，补齐 DSH 里「会话」这一层的能力：按 ID 查看任意会话与它的整棵子代理树、对长会话做概览 / 检索 / 定点精读、把会话分享成免登录只读链接、用户主动停止的一轮可以重试、在右侧栏开一个临时只读的「侧边提问」会话、按 DeepSeek 官方空闲 / 高峰时段自动暂停与恢复的「谷峰插件」，以及负责宿主内存卫生的「内存卸载」（清理可重建缓存、按需压缩已写盘历史、卸载空闲普通会话）。第一个组件还带**分级上下文压缩**（自动 / 手动，设置页可开关）与**模型请求的两道流式超时**（首字节 / 静默，设置页「超时配置」）。
 
 给谁用：在 DSH（DeepSeek Harness）里跑长任务、需要复盘历史会话、需要把会话发给别人看、或想让会话只在空闲时段跑的人。
 
@@ -10,13 +10,13 @@
 
 ## 加载方式
 
-加载方式：常驻（理由：UI 类 + 诊断类——5 个界面组件常驻，4 个 `session_*` 会话查询工具与 `session_share` 要求随时可用）
+加载方式：常驻（理由：UI 类 + 诊断类 + 启动类——界面组件与「内存卸载」巡检随宿主启动常驻，4 个 `session_*` 会话查询工具与 `session_share` 要求随时可用）
 
 界面 / 设置页本身不占模型 schema；四个查询工具是「用户从界面复制一个会话 id 就要能立刻查」的诊断能力，藏到技能门控后面反而会被漏用，所以常驻。
 
 工具是否对某个会话可见由 Agent 预设决定：`chat` 预设只允许 `web_search` / `web_fetch`，本插件的 `session_*` / `session_share` 在 `chat` 会话中不可调用（会返回 `UNKNOWN_TOOL`）；需要这些能力请在 `standard` 等预设下使用（侧边提问从 `chat` 会话发起时会自动改用 `standard`，见「侧边提问」）。
 
-## 五个组件
+## 六个组件
 
 | 组件（界面显示名） | Loader 行 id | Loader name | 提供什么 |
 |---|---|---|---|
@@ -25,10 +25,11 @@
 | 中断重试 | `dsh-session-enhance-retry` | `dsh-session-enhance/retry` | 用户主动停止后 composer 右侧的「重试」按钮 + RPC `/dsh-session-enhance-retry`（pending / retry / diag） |
 | 侧边提问 | `dsh-session-enhance-sideask` | `dsh-session-enhance/sideask` | 右侧栏标签（页面型 + guide 卡片）、标题栏入口、选中文字后的「引用文本 / 侧边提问」合并弹层 + RPC `/dsh-session-enhance-sideask`（probe / create / setPreset / restore / forget） |
 | 谷峰插件 | `dsh-session-enhance-offpeak` | `dsh-session-enhance/offpeak` | 标题栏右上角的相位开关 + 新建会话页的开关 + Host 的 Agent hold 控制器 + RPC `/dsh-session-enhance-offpeak`（status / setEnabled / diag） |
+| 内存卸载 | `dsh-session-enhance-memory` | `dsh-session-enhance/memory` | 宿主内存卫生巡检：释放可重建缓存与存储域快照保留、按需压缩已写盘历史、大日志解码串行化、空闲普通会话卸载（卸载后补发冷态列表摘要）；无工具、无界面、无配置字段 |
 
-五个组件互相独立：只装 Host 半也能查会话；只装浏览器半也能分享 / 中断重试 / 侧边提问 / 切谷峰开关。会话 ID 的复制由官方 `ui-workspace` 提供（标题栏 `⋯` 菜单与侧栏会话菜单里的「复制会话 ID」）。
+六个组件互相独立：只装 Host 半也能查会话；只装浏览器半也能分享 / 中断重试 / 侧边提问 / 切谷峰开关；不需要内存卸载时停用对应行即可，其它组件照常工作。会话 ID 的复制由官方 `ui-workspace` 提供（标题栏 `⋯` 菜单与侧栏会话菜单里的「复制会话 ID」）。
 
-**为什么第一行必须是精确包名**：浏览器半由 `@deepseek-ai/dsh-client-modules` 按 Loader 行收集，`locatePkgJson()` 只接受精确包名——`pkg/sub` 这种子路径 specifier 直接返回 `undefined`，那一行就不会有 client 半。所以携带 `client.js` 的那一行只能写 `dsh-session-enhance`；这也是唯一一行组件标题等于包根 `locale/`（即卡片标题「会话增强」）的原因。另外四行是子路径，各自有 `share/locale/`、`retry/locale/`、`sideask/locale/`、`offpeak/locale/`，所以能叫「会话分享」「中断重试」「侧边提问」「谷峰插件」。
+**为什么第一行必须是精确包名**：浏览器半由 `@deepseek-ai/dsh-client-modules` 按 Loader 行收集，`locatePkgJson()` 只接受精确包名——`pkg/sub` 这种子路径 specifier 直接返回 `undefined`，那一行就不会有 client 半。所以携带 `client.js` 的那一行只能写 `dsh-session-enhance`；这也是唯一一行组件标题等于包根 `locale/`（即卡片标题「会话增强」）的原因。另外五行是子路径，各自有 `share/locale/`、`retry/locale/`、`sideask/locale/`、`offpeak/locale/`、`memory/locale/`，所以能叫「会话分享」「中断重试」「侧边提问」「谷峰插件」「内存卸载」。
 
 ## 安装
 
@@ -40,7 +41,7 @@ dsh plugin add .
 
 也可以直接把本地目录交给 `dsh plugin add <插件目录>`。运行时只依赖 `@deepseek-ai/schemastery`（声明配置 schema，随 DSH 提供），默认零配置即可用。
 
-装完 / 换版本后**重启 DSH**（Loader 树在进程启动时按 profile 与各 bundle 的 patch 合成，新增 Loader 行与 Host 半改动都只在重启后生效）。之后「设置 → 插件 → 会话增强 → 包含的组件」里能看到 5 个组件，每个都有独立开关。
+装完 / 换版本后**重启 DSH**（Loader 树在进程启动时按 profile 与各 bundle 的 patch 合成，新增 Loader 行与 Host 半改动都只在重启后生效）。之后「设置 → 插件 → 会话增强 → 包含的组件」里能看到 6 个组件，每个都有独立开关。
 
 ## 生效方式（改了代码或字典之后）
 
@@ -48,21 +49,25 @@ dsh plugin add .
 - **浏览器半**（`client.js`）：桌面版界面上没有「刷新」按钮，但窗口有焦点时按 **F12** 打开 DevTools，在 Console 执行 `location.reload()`（或焦点留在 DevTools 里按 Ctrl+R）即可从磁盘重拉 `client.js`，不重启宿主、不中断会话与子代理。`dsh web` 场景直接刷新页面。
 - 只改词典 / 纯数据：重载或重开应用后生效。
 
-## 宿主内存卫生
+## 内存卸载（宿主内存卫生）
 
-「会话增强」的 Host 半默认开启内存卫生巡检（启动立即跑一次，此后每 15 秒一次；`memoryHygiene` 可关），只清理派生缓存，不删除会话事件、附件或用户配置：
+「内存卸载」组件（Loader 行 `dsh-session-enhance-memory`，默认启用）执行宿主内存卫生巡检（启动立即跑一次，此后每 10 秒一次），清理派生缓存和已写盘的空闲普通会话实例，不删除会话事件、附件或用户配置：
 
 - **解除存储域快照残留**：把 `storageDomain` 每个域的 `onClosed` 闭包替换为只捕获设施与域名的等价函数，使 `loadAll()` 得到的快照不再被原闭包长期保留；域关闭时仍会从 `domains` / `reserved` 释放名字。
-- **删除非存活会话的投影缓存**：`sessionProjectionCache` 只保留当前存活会话的 `session_projcache` 记录，其余按 250 条一批删除；冷会话下次打开时重放日志并重建缓存，会话内容不受影响。
+- **保留侧栏索引**。每轮只裁剪冷会话的大型投影，保留标题、最后提问时间、空白标记与自动恢复状态。插件加载时串行扫描工作区内缺少缓存的 v4 会话，按行只读日志并通过宿主更新列表。不会启动代理、调用模型或给空白会话编造标题。诊断中的 sidebarRestored、sidebarTitles、sidebarPublished、sidebarErrors 分别记录补建、标题验证、列表通知和错误数量。
+- **保留子任务目录**。冷会话保留 subagentCatalog。旧子任务缺少目录时，在宿主正常解码完整日志后用已注册的 v6 定义补建，写入前复查版本、存活状态及缓存记录。查询服务最多保留一份空闲历史，已被引用的历史由宿主在释放后按需回收。关闭保护或卸载时恢复原容量。诊断中的 catalogRestored、catalogErrors、preparedEntries、preparedPinned 分别表示补建数、错误数、查询缓存数及使用中的缓存数。
 - **清理整日志交接缓存**：`sessionPersistence.coldLogMemo` 中超过 15 秒的条目会被删除；它只服务 observe→resume 的短暂交接，删除最多让下一次读取重放一次日志。
-- **堆压力保护**：堆使用达到上限 80% 时立即执行本轮清理并强制 GC、打 warn；达到 92% 时清空交接缓存。
-- **诊断**：`context/diag` 的 `memoryHygiene` 字段给出 `active`、`sweeps`、`patchedDomains`、`removedRecords`、`removedColdLogs`、`gcRuns`、`lastHeapUsedMb`、`heapLimitMb`、`lastHeapRatio`、`retentionSupported`、`warningCount`、`lastWarning` 等快照。
+- **卸载空闲普通会话**：仅处理桌面会话控制器创建或恢复的 `standard` 根会话。连续空闲两分钟后，每次巡检最多卸载一个。堆占用达到 70% 时，连续两次巡检确认空闲即可。写盘失败、事件数不一致、收到新消息、正在维护、仍有待处理输入或有在线下级时跳过。指挥官和子代理保留各自的生命周期。卸载后立即用官方冷摘要入口补发一次 `api-session/added`（必要时只读日志补建侧栏所需的投影记录），所以会话仍留在侧栏与工作区里（冷会话状态），不会因 `session/disposed` 被转发成 `api-session/removed` 而从界面消失；下次访问由 DSH 从磁盘重新加载。当前运行时缺少可用的冷摘要入口时，空闲卸载自动停用（fail-closed）并告警一次。
+- **大任务按需读取历史**：每轮最多处理一个大会话。对已经写入 JSONL、已退出当前对话的旧消息、工具结果和请求头，先做 JSON 和 Zstandard 往返校验，再用堆外缓冲保存内容。读取时解压并深度冻结。保留最近 1,024 条事件、当前上下文与所有任务状态。每新增 256 条可处理的记录或发生上下文替换时复查，包含本次运行中已写盘的历史。4 MiB 以上的日志串行解码，读到同一版本时复用宿主缓存，代理执行仍可并行。磁盘格式不变。依赖 DSH 0.3.0-rc.4 的内部结构，升级后应重新验证。
+- **本地诊断**：`$DSH_HOME/dsh-session-enhance/memory-hygiene.json` 只保留最近一次采样的时间、进程号和数值统计。启动、压缩后及每三次巡检更新。`residentPackedEvents` 是当前已压缩的事件数，`packedEvents` 是本轮插件加载后累计压缩数，`heapNowMb` 和 `heapLimitMb` 按 MiB 计。热更新前已有的代理没有交接卸载句柄，仍可压缩其持久化历史。
+- **堆压力保护**：堆使用达到上限 68% 时立即执行本轮清理并强制 GC、打 warn；达到 78% 时清空交接缓存。
+- **诊断**：主组件与「内存卸载」组件同时启用时，`context/diag` 的 `memoryHygiene` 字段给出 `active`、`sweeps`、`patchedDomains`、`liveAgents`、`trackedAgents`、`evictedAgents`、`lastEvicted`、`trimmedRecords`、`removedColdLogs`、`gcRuns`、`lastHeapUsedMb`、`heapLimitMb`、`lastHeapRatio`、`retentionSupported`、`warningCount`、`lastWarning` 等快照；「内存卸载」停用时该字段省略。
 
 服务或内部字段缺失时，对应步骤自动跳过并只 warn，不影响其它功能；若 `storageDomain` 的内部形态变化（`domains` / `reserved` 不再可识别），诊断会给出 `retentionSupported: false` 并 warn 一次，而不是静默失效。
 
-开关位于「设置 → 插件 → 已安装 → 会话增强 → 宿主内存卫生」（Host 保存后下一轮巡检生效，无需重启）；也可在 profile 的 `cordis.patch.yml` 里给 `dsh-session-enhance` 行配置 `memoryHygiene: false`。仅建议排查问题时关闭。
+开关就是「设置 → 插件 → 会话增强 → 包含的组件 → 内存卸载」这一行的启用/停用：停用后巡检、历史压缩、解码队列保护与空闲卸载一起停止（内存占用回升），其它组件不受影响。该行没有配置字段。
 
-**已知边界**：本模块清理的是可重建缓存与快照保留，**不缩小仍在活跃的大会话自身的事件日志**；跨天超大会话仍应分阶段或开新会话，必要时重启宿主释放瞬态堆。冷会话在缓存被清理后首次打开需要重放一次日志（更慢但不丢数据）。
+**已知边界**：本模块释放可重建缓存、快照引用与符合条件的空闲实例，**不删除或缩短活跃会话的事件日志**；跨天超大会话仍应分阶段或开新会话，必要时重启宿主释放瞬态堆。冷会话在缓存被清理后首次打开需要重放一次日志（更慢但不丢数据）。
 
 ## 会话 ID 的三种写法
 
@@ -78,7 +83,7 @@ dsh plugin add .
 
 ## 工具
 
-五个组件一共注册 5 个工具：`session_overview` / `session_grep` / `session_read` / `session_lookup` 属于「会话增强」组件，`session_share` 属于「会话分享」组件。重启后需要冷恢复子智能体时使用官方 `list_agents` + `send_message`（见下文）。
+六个组件一共注册 5 个工具：`session_overview` / `session_grep` / `session_read` / `session_lookup` 属于「会话增强」组件，`session_share` 属于「会话分享」组件；中断重试、侧边提问、谷峰插件与内存卸载都不注册模型工具。重启后需要冷恢复子智能体时使用官方 `list_agents` + `send_message`（见下文）。
 
 ### 先概括、再检索、后精读：`session_overview` / `session_grep` / `session_read`
 
@@ -475,11 +480,12 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 
 ## 停用某个组件之后
 
-浏览器半只有一份（`dsh.client` 是包级声明，不能按行拆），它会跟着第一行一起加载。为了不让被停用的组件留下「点了没反应」的按钮，浏览器半启动时会在三个子组件的通道上各发一次**能力探测**（分享 `/dsh-session-enhance`、中断重试 `/dsh-session-enhance-retry`、谷峰 `/dsh-session-enhance-offpeak`）：Host 的 RPC 前缀路由只在对应行启用时才注册，组件在 → 返回 **200**（缺参数的业务信封也是 200），组件停用 → 请求落到 SPA fallback，返回 **405**。探测不阻塞 UI 注册、最多退避重试 3 次；判定不了的（网络异常、非 200/405）一律乐观保留，不会因为一次抖动把按钮永久藏掉。
+浏览器半只有一份（`dsh.client` 是包级声明，不能按行拆），它会跟着第一行一起加载。为了不让被停用的组件留下「点了没反应」的按钮，浏览器半启动时会在相关子组件的通道上各发一次**能力探测**（分享 `/dsh-session-enhance`、中断重试 `/dsh-session-enhance-retry`、谷峰 `/dsh-session-enhance-offpeak`）：Host 的 RPC 前缀路由只在对应行启用时才注册，组件在 → 返回 **200**（缺参数的业务信封也是 200），组件停用 → 请求落到 SPA fallback，返回 **405**。探测不阻塞 UI 注册、最多退避重试 3 次；判定不了的（网络异常、非 200/405）一律乐观保留，不会因为一次抖动把按钮永久藏掉。
 
 - 停用**会话分享** → 标题栏分享按钮换成隐藏占位（`data-session-share="disabled"`）；
 - 停用**中断重试** → composer 右侧的重试按钮换成隐藏占位（`data-interrupted-retry="hidden"`）；
 - 停用**谷峰插件** → 标题栏开关换成隐藏占位（`data-offpeak-hidden="disabled"`，不渲染 `data-dsh-offpeak-button`），Host 释放该会话的 hold，会话立即恢复正常运行；
+- 停用**内存卸载** → 宿主停止巡检、历史压缩、解码队列保护与空闲会话卸载（不再有 `evicted idle agent` 日志），侧栏会话与其它组件不受影响；
 - 停用**会话增强**（第一行）→ 浏览器半的界面（分享 / 中断重试 / 谷峰开关 / 侧边提问等）随 client 半一起消失，四个查询工具也不可用；
 - 重新启用后（桌面版重开应用 / 浏览器版刷新页面），按钮自动回来（探测只做一次，不写任何持久缓存）。
 
@@ -494,9 +500,12 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 | `compactRatio` | `0.8` | L2 深度压缩阈值 |
 | `streamFirstByteTimeoutMs` | `60000` | 流式首字节超时（毫秒）：请求开始 → 第一个数据块的最长等待，界面按秒显示，范围 1–120 秒（volatile） |
 | `streamIdleTimeoutMs` | `120000` | 流式静默超时（毫秒）：两个数据块之间的最大间隔，界面按秒显示，范围 60–600 秒，`0` = 关闭（volatile） |
-| `memoryHygiene` | `true` | 宿主内存卫生开关：每 15 秒巡检清理可重建缓存与解除存储域快照引用（volatile，设置页「宿主内存卫生」或 profile 补丁可关；`false` 关闭） |
 
 设置页的「超时配置」区块按**秒**显示、按毫秒写入这两项；profile 补丁里直接写毫秒即可。
+
+### 「内存卸载」行（设置 → 插件 → 会话增强 → 包含的组件 → 内存卸载）
+
+该行没有配置字段：在「包含的组件」里启用/停用这一行就是宿主内存卫生的总开关。启用时启动即巡检一次，此后每 10 秒一次；阈值与各项行为见上文「内存卸载（宿主内存卫生）」。
 
 ### 「谷峰插件」行（设置 → 插件 → 会话增强 → 包含的组件 → 谷峰插件）
 
@@ -581,11 +590,14 @@ share/index.js          组件②「会话分享」Host 半：session_share + /s
 retry/index.js          组件③入口：中断监听 + RPC 通道
 offpeak/index.js        组件④入口：hold 控制器 + RPC 通道 + 节假日自动更新；Config 五字段
 sideask/index.js        组件⑤入口：创建只读会话 + 权限预设恢复 + RPC 通道
-locale/                 包根词典（卡片标题与组件①共用）；share|retry|offpeak|sideask/locale/ 是各组件的
+memory/index.js         组件⑥入口：宿主内存卫生巡检 + 空闲卸载与冷摘要补发 + 历史压缩/解码队列；无配置字段
+locale/                 包根词典（卡片标题与组件①共用）；share|retry|offpeak|sideask|memory/locale/ 是各组件的
 lib/                    业务实现：tools/（各工具 schema）、compact/（分级压缩）、offpeak/（时段与存储）、
-                        retry/、sideask/、shares.mjs、render.mjs、public.mjs、rpc.mjs、service.mjs
+                        retry/、sideask/、shares.mjs、render.mjs、public.mjs、rpc.mjs、service.mjs、
+                        memory-hygiene.mjs、agent-eviction.mjs、sidebar-cache.mjs、query-cache.mjs、
+                        history-packing.mjs、decode-queue.mjs
 client.js               浏览器半：全部界面 + 对话框 + toast + i18n + 设置页卡片
-cordis.patch.yml        根作用域 insert 五行（不按 preset 挂载）
+cordis.patch.yml        根作用域 insert 六行（不按 preset 挂载）
 scripts/repair-session-log.mjs   存量损坏日志修复工具（写坏 A/B）
 scripts/repair-missing-attachments.mjs   缺失图片附件引用修复工具
 scripts/lib/session-validator.mjs        从 app.asar 抽出官方 validateSessionLog 的共用校验器

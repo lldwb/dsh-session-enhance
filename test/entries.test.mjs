@@ -1,5 +1,5 @@
 /**
- * 四个 Loader 行入口的离线冒烟。
+ * 六个 Loader 行入口的离线冒烟。
  *
  * 这一层只检查**形状**：每个入口导出 `name` / `inject` / `apply`，且 `apply` 在 mock
  * ctx 上注册了该组件应有的东西。真实 Loader 能否解析子路径 specifier、界面「包含的
@@ -20,6 +20,7 @@ import * as shareEntry from '../share/index.js';
 import * as retryEntry from '../retry/index.js';
 import * as offpeakEntry from '../offpeak/index.js';
 import * as sideaskEntry from '../sideask/index.js';
+import * as memoryEntry from '../memory/index.js';
 
 /**
  * 造一个够用的 mock ctx。
@@ -61,24 +62,42 @@ function mockCtx(services = {}) {
   };
 }
 
-test('四个入口都导出 name / inject / apply，且 name 与 Loader 行的 specifier 对应', () => {
+test('六个入口都导出 name / inject / apply，且 name 与 Loader 行的 specifier 对应', () => {
   assert.equal(copyEntry.name, 'dsh-session-enhance');
   assert.equal(shareEntry.name, 'dsh-session-enhance/share');
   assert.equal(retryEntry.name, 'dsh-session-enhance/retry');
   assert.equal(offpeakEntry.name, 'dsh-session-enhance/offpeak');
   assert.equal(sideaskEntry.name, 'dsh-session-enhance/sideask');
+  assert.equal(memoryEntry.name, 'dsh-session-enhance/memory');
 
-  for (const entry of [copyEntry, shareEntry, retryEntry, offpeakEntry, sideaskEntry]) {
+  for (const entry of [copyEntry, shareEntry, retryEntry, offpeakEntry, sideaskEntry, memoryEntry]) {
     assert.equal(typeof entry.apply, 'function');
     assert.ok(Array.isArray(entry.inject), 'inject 必须是数组');
   }
 
-  // 前两个入口注册工具，都依赖 tools；中断重试 / 梁谷 / 侧边提问不注册工具，不声明这个硬依赖。
+  // 前两个入口注册工具，都依赖 tools；中断重试 / 谷峰 / 侧边提问 / 内存卸载不注册工具，不声明这个硬依赖。
   assert.deepEqual(copyEntry.inject, ['tools']);
   assert.deepEqual(shareEntry.inject, ['tools']);
   assert.deepEqual(retryEntry.inject, []);
   assert.deepEqual(offpeakEntry.inject, []);
   assert.deepEqual(sideaskEntry.inject, []);
+  assert.deepEqual(memoryEntry.inject, []);
+});
+
+test('内存卸载行：不注册工具、软注入内存卫生所需服务，并可独立挂载', () => {
+  const ctx = mockCtx();
+  memoryEntry.apply(ctx);
+  assert.deepEqual(ctx.collected.tools, [], '内存卸载组件不该注册模型工具');
+  const deps = ctx.collected.injections.map((entry) => entry.deps.join(','));
+  for (const required of [
+    'sessionPersistence',
+    'agents,sessionController',
+    'sessions,sessionProjectionCache,storageDomain',
+    'sessionController,sessions,sessionProjectionCache,sessionPersistence',
+  ]) {
+    assert.ok(deps.includes(required), `应软注入 ${required}`);
+  }
+  assert.equal(ctx.collected.effects.length >= 1, true, '应通过 ctx.effect 注册诊断释放');
 });
 
 test('侧边提问行：不注册工具，按需注入创建/权限/工作区服务', () => {

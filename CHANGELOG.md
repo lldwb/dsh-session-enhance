@@ -3,6 +3,24 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.2.0 — 2026-12-24
+
+### 新组件「内存卸载」+ 修复空闲卸载被当成会话移除（侧栏会话消失）
+
+- **新增独立组件「内存卸载」**：把原先挂在「会话增强」行里的宿主内存卫生拆成独立 Loader 行 `dsh-session-enhance-memory`（specifier `dsh-session-enhance/memory`，目录 `memory/`、`memory/locale/{en,zh}.json`，`package.json` 的 `exports` / `files` 同步声明）。主行不再声明 `memoryHygiene` 配置字段与设置页开关；在「设置 → 插件 → 会话增强 → 包含的组件 → 内存卸载」单独启停，停用即释放控制器、定时器、注入效果与诊断注册，其它组件不受影响。`context/diag.memoryHygiene` 由内存组件注册的诊断读取器提供（`registerMemoryHygieneDiagnostics` / `readActiveMemoryHygieneDiagnostics`），组件停用时字段省略。**迁移**：旧 profile 补丁里 `dsh-session-enhance` 行的 `memoryHygiene: false` 不再生效（无害忽略）；需要关闭时停用「内存卸载」组件行。
+- **修复侧栏会话消失**：根因（session-33ce7f4b 取证）是 DSH 0.3.0-rc.5 会话控制器把 `session/disposed` 直接转发成 `api-session/removed`，前端把它当列表移除；空闲卸载后会话仍在磁盘与 Host 列表里，但当前页面侧栏不再显示。插件侧修复：`evictIdleAgent` 保留被卸载会话的 `header`；`lib/sidebar-cache.mjs` 新增 `createColdPublisher` / `createLazyColdPublisher`，卸载后立即用官方 `sessionController.listState.summarizeCold` 生成冷态摘要并补发 `api-session/added`。投影缓存缺清单所需记录时只读日志补建（复用 `readSidebarRecord`）；发布前复查会话是否已被重新打开（避免冷摘要覆盖在线状态）；发布计数进 `sidebarPublished`。
+- **fail-closed 与惰性创建**：服务在构造函数里 provide，可能早于 `SessionController[Service.init]` 给 `listState` 赋值——冷摘要发布器因此惰性创建（沙箱实测曾因过早缓存 null 长期停用卸载并误报一次告警）。真正要卸载时仍取不到可用冷摘要入口，`evictIdleAgent` 返回 `blocked: 'cold-summary-unavailable'`，本轮不卸载并只 warn 一次，避免再次出现「卸载被当成删除」。
+- **内存卫生能力增强**（均只在「内存卸载」组件启用时运行）：
+  - 巡检间隔 15s → 10s；堆高水位 80%/92% → 68%/78%；
+  - 冷会话投影缓存改为保留侧栏索引（`title` / `sessionListMetadata` / `sessionAutoResumeTurn` / `subagentCatalog`）再裁剪其余大投影；启动时扫描工作区内缺失摘要的 v4 会话并只读日志补建（`restoreSidebar`）；
+  - 子任务目录保护：旧子任务缺少目录时在宿主正常解码完整日志后按 v6 定义补建（`query-cache.mjs`）；查询服务空闲历史缓存容量限为 1，被引用的记录在其释放后由宿主回收，关闭保护/卸载时恢复原容量；
+  - 历史按需压缩：每轮最多处理一个大会话，对已落盘且不在当前对话中的旧消息/工具结果/请求头先做 JSON 与 zstd 往返校验，再用堆外 Buffer 保存，读取时解压并深度冻结；保留最近 1024 条事件、当前上下文与任务状态（`history-packing.mjs`）；
+  - 4 MiB 以上日志串行解码，读到同一版本时复用宿主缓存（`decode-queue.mjs`）；
+  - 空闲卸载条件保持：仅桌面控制器创建/恢复的 `standard` 根会话，连续空闲 2 分钟每次巡检最多卸载 1 个，压力 ≥70% 时连续两次巡检确认即可；写盘失败、事件数不一致、收到新消息、维护中、待处理输入、有在线下级或 `delegationDepth` 显式 >0 时跳过；顶层根会话省略 `delegationDepth`（可选字段缺省）按 0 处理，新建会话同样可被卸载；本地诊断 `$DSH_HOME/dsh-session-enhance/memory-hygiene.json` 仅保留数值统计。
+- **清单与文档**：`cordis.patch.yml` 插入 6 行并补充行说明；`package.json` 版本 2.2.0、description/meta/keywords/exports/files；包根 `locale` 与 `memory/locale` 中英文；README 改为六个组件、新增「内存卸载（宿主内存卫生）」「停用该组件」「配置」「仓库结构」说明。构建戳 `2026-12-24.1`。
+- **测试**：新增 `createColdPublisher`（已有投影直发、缺记录只读日志补建、在线保护、缺入口返回 null、摘要不匹配拒绝）、`createLazyColdPublisher`（注入时 `listState` 未就绪不缓存 null）、`onEvicted` 回调与失败告警、`canEvict` fail-closed 只告警一次、顶层根会话省略 `delegationDepth` 可卸载/显式 >0 不可卸载、内存组件诊断注册生命周期等用例；全量 `node --test "test/**/*.test.mjs"` **619/619 通过**；`check-plugin-lint` / `check-client-bundle` / `check-plugin-locale` / `check-tool-names` / `check-provider-configs` 通过。
+- **真实 Loader 回归（web 沙箱）**：安装本包后 `compose` 显示 6 行；`memory-hygiene.json` 显示组件启动巡检（`patchedDomains=3`）；新建的标准根会话与重启后恢复的标准根会话各验证一次「空闲约 120 秒后被卸载」：`evictedAgents=1`、`sidebarPublished=1`、`warningCount=0`、`trimmedRecords=2`、`gcRuns=1`，探针插件记录 `api-session/removed` 后紧跟冷摘要 `api-session/added`（`agentAvailable:false`、`title` 保留），页面侧栏会话行仍在且可打开（截图已人工查看）；停用 `dsh-session-enhance-memory` 行后 `context/diag` 的 `memoryHygiene` 字段省略、`memory-hygiene.json` 不再更新，主组件 `context/diag` 与其它组件照常工作。
+
 ## 2.1.1 — 2026-12-21
 
 ### 内存卫生可观测/设置页加固 + 插件开发复盘文档

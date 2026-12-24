@@ -564,7 +564,6 @@ test('设置卡片渲染出「超时配置」区块与两个数值字段', async
     saving: false,
     failed: false,
     autoCompact: { text: 'true', overridden: false, invalid: false },
-    memoryHygiene: { text: 'true', overridden: false, invalid: false },
     firstByteTimeout: { text: '60', overridden: false, invalid: false },
     idleTimeout: { text: '120', overridden: false, invalid: false },
   };
@@ -599,11 +598,12 @@ test('设置卡片渲染出「超时配置」区块与两个数值字段', async
     nodes.some((node) => node.props?.label === 'settings.autoCompact'),
     '自动压缩开关必须仍在',
   );
-  const memoryRow = nodes.find((node) => node.props?.id === 'plugin-config-session-enhance-memory-hygiene');
-  assert.ok(memoryRow, '设置卡片必须暴露宿主内存卫生开关');
-  assert.equal(memoryRow.props.label, 'settings.memoryHygiene');
-  memoryRow.props.onEdit(false);
-  assert.deepEqual(edited.at(-1), ['memoryHygiene', 'false']);
+  // 内存卸载/宿主内存卫生已拆成独立组件，主卡片不再有该开关。
+  assert.equal(
+    nodes.some((node) => node.props?.id === 'plugin-config-session-enhance-memory-hygiene'),
+    false,
+    '主组件的设置卡片不应再出现宿主内存卫生开关（已拆到独立组件行）',
+  );
   assert.ok(
     nodes.some((node) => node.type === bundle.TimeoutConfiguration),
     '设置卡片必须接上 TimeoutConfiguration 区块',
@@ -657,8 +657,9 @@ test('静态门禁：配置字段 / 中文文案与「只做两道流式超时�
   assert.match(source, /超时配置/);
   assert.match(source, /等待首个数据块的最大时间，范围 1-120 秒，默认 60 秒/);
   assert.match(source, /数据块之间的最大间隔，范围 60-600 秒，填 0 禁用（防止中途卡住）/);
-  assert.match(source, /plugin-config-session-enhance-memory-hygiene/);
-  assert.match(source, /'settings\.memoryHygiene': '宿主内存卫生'/);
+  assert.equal(source.includes('plugin-config-session-enhance-memory-hygiene'), false);
+  assert.equal(source.includes('MEMORY_HYGIENE_FIELD'), false);
+  assert.equal(source.includes("'settings.memoryHygiene'"), false);
   // 1.44.0 与用户确认：只做「流式首字节」「流式静默」两道，不引入「非流式」字段。
   assert.equal(source.includes('非流式'), false, '不应出现「非流式」字段/文案');
 });

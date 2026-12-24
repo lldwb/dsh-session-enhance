@@ -66,7 +66,7 @@ import {
   normalizeFirstByteTimeoutMs,
   normalizeIdleTimeoutMs,
 } from './lib/llm/timeouts.mjs';
-import { installMemoryHygiene } from './lib/memory-hygiene.mjs';
+import { readActiveMemoryHygieneDiagnostics } from './lib/memory-hygiene.mjs';
 
 /** Cordis 插件名：与包根 specifier 同名。 */
 export const name = 'dsh-session-enhance';
@@ -148,13 +148,9 @@ export const Config = z.object({
   summaryToolCallArgChars: z.number().default(DEFAULT_TOOL_CALL_ARG_CHARS).volatile(),
   summaryTextChars: z.number().default(DEFAULT_TEXT_CHARS).volatile(),
   summaryKeepRecentMessages: z.number().default(DEFAULT_KEEP_RECENT_MESSAGES).volatile(),
-  // 2.1.0：宿主内存卫生（lib/memory-hygiene.mjs）。默认开启：
-  // - 解除 storageDomain 各域 onClosed 闭包对 loadAll 快照的保留；
-  // - 删除非存活会话的 session_projcache 投影缓存记录（派生缓存，可重建）；
-  // - 清理 coldLogMemo 里的整份解码日志交接缓存；
-  // - 堆使用 ≥80% 时强制 GC 并告警，≥92% 时清空交接缓存。
-  // 设为 false 可整体关闭（volatile：配置保存后下一次巡检即按新值走）。
-  memoryHygiene: z.boolean().default(true).volatile(),
+  // 宿主内存卫生/内存卸载已拆成独立组件「内存卸载」（memory/index.js，
+  // Loader 行 `dsh-session-enhance-memory`）：在「设置 → 插件 → 会话增强 →
+  // 包含的组件」里单独启停。原来的 `memoryHygiene` 布尔字段不再属于本行。
 });
 
 export { BUILD };
@@ -204,10 +200,6 @@ export function apply(ctx, config) {
       readOption(config, 'streamFirstByteTimeoutMs', FIRST_BYTE_TIMEOUT_MS),
     ),
     idleMs: normalizeIdleTimeoutMs(readOption(config, 'streamIdleTimeoutMs', IDLE_TIMEOUT_MS)),
-  });
-  const memoryHygiene = installMemoryHygiene(ctx, {
-    readEnabled: () => readOption(config, 'memoryHygiene', true) !== false,
-    logger: ctx.logger,
   });
   const timeoutDiagnostics = createTimeoutDiagnostics();
   const llmTimeouts = installLlmTimeouts(ctx, {
@@ -285,8 +277,8 @@ export function apply(ctx, config) {
     readTimeoutMs: () => readOption(config, 'manualCompactTimeoutMs', MANUAL_COMPACT_TIMEOUT_MS),
     // 1.44.1：模型请求超时的模式 / 生效值 / 计数（`context/diag` 的 llmTimeouts 字段）。
     readLlmTimeouts,
-    // 2.1.0：宿主内存卫生快照（`context/diag` 的 memoryHygiene 字段）。
-    readMemoryHygiene: memoryHygiene.diagnostics,
+    // 内存卸载组件挂载时提供诊断；组件停用/未挂载时返回 undefined（字段省略）。
+    readMemoryHygiene: readActiveMemoryHygieneDiagnostics,
   }));
 
   // 设置页由浏览器半自绘（「设置 → 插件 → 会话增强」），关掉自动生成页避免双页。

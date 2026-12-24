@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Memory Offload",
+    "description": "Host memory hygiene: periodically releases rebuildable caches (storage-domain snapshot retention, cold-session projection cache, cold-log handoff entries), packs persisted history off the heap on demand, and unloads idle persisted ordinary sessions. After unloading it republishes the cold list summary so sessions never disappear from the sidebar. It never deletes session events, attachments, or configuration; the next visit reloads the session from disk. Disable this component to turn memory offload off entirely."
+  }
+}

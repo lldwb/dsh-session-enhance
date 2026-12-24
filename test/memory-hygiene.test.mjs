@@ -1,7 +1,7 @@
 /**
  * 宿主内存卫生（`lib/memory-hygiene.mjs`）的行为测试。
  *
- * 覆盖三态：正常清理（只删非存活投影记录/超期冷日志缓存、换掉 onClosed 闭包）、
+ * 覆盖三态：正常清理（裁剪非存活投影记录/超期冷日志缓存、换掉 onClosed 闭包）、
  * 堆高水位（强制 GC/临界清空）、关闭与依赖缺失（no-op、不抛错）。
  */
 
@@ -13,34 +13,25 @@ import {
   createMemoryHygieneController,
   domainRetentionSupported,
   installMemoryHygiene,
+  readActiveMemoryHygieneDiagnostics,
+  registerMemoryHygieneDiagnostics,
   selectColdLogDeletes,
-  selectProjectionKeysToDelete,
+  selectColdProjectionKeys,
 } from '../lib/memory-hygiene.mjs';
 import { createContextHandler } from '../lib/context/host.mjs';
 
-/**
- * 模拟投影缓存表：内存 Set + 记录 deleteMany 批次。
- *
- * @param {string[]} initial - 初始 key。
- * @returns {{ size: number, keys: () => IterableIterator<string>, deleteMany: (batch: string[]) => Promise<number>, batches: string[][] }} 替身表。
- */
 function makeFakeTable(initial) {
-  const keys = new Set(initial);
-  /** @type {string[][]} */
-  const batches = [];
+  const records = new Map(initial.map(key => [key, {
+    identity: { createdAt: 1 }, rows: { title: { val: key }, timeline: { val: [] } },
+  }]));
   return {
-    get size() {
-      return keys.size;
+    get size() { return records.size; },
+    keys: () => records.keys(),
+    get: key => records.get(key),
+    async update(key, fn) {
+      records.set(key, fn(records.get(key)));
+      return records.get(key);
     },
-    keys: () => keys.values(),
-    /** @param {string[]} batch */
-    async deleteMany(batch) {
-      batches.push([...batch]);
-      let removed = 0;
-      for (const key of batch) if (keys.delete(key)) removed += 1;
-      return removed;
-    },
-    batches,
   };
 }
 
@@ -68,13 +59,13 @@ function makeFakeFacility() {
   return { facility, contexts };
 }
 
-test('selectProjectionKeysToDelete 只挑出非存活会话', () => {
+test('selectColdProjectionKeys 只挑出非存活会话', () => {
   assert.deepEqual(
-    selectProjectionKeysToDelete(['live-1', 'old-1', 'live-2', 'old-2'], new Set(['live-1', 'live-2'])),
+    selectColdProjectionKeys(['live-1', 'old-1', 'live-2', 'old-2'], new Set(['live-1', 'live-2'])),
     ['old-1', 'old-2'],
   );
-  assert.deepEqual(selectProjectionKeysToDelete([], new Set(['x'])), []);
-  assert.deepEqual(selectProjectionKeysToDelete(['a'], []), ['a']);
+  assert.deepEqual(selectColdProjectionKeys([], new Set(['x'])), []);
+  assert.deepEqual(selectColdProjectionKeys(['a'], []), ['a']);
 });
 
 test('selectColdLogDeletes：首次标记、宽限后删除、force 立即全删', () => {
@@ -163,7 +154,7 @@ test('控制器：启动清理投影缓存与冷日志缓存、替换域闭包',
   let gcCalls = 0;
   let now = 1000;
   const controller = createMemoryHygieneController({
-    getSessions: () => ({ list: () => [{ id: 'live-1' }] }),
+    getSessions: () => ({ list: () => [{ id: 'live-1' }], get: id => id === 'live-1' }),
     getProjectionCache: () => ({ table }),
     getStorageDomain: () => facility,
     getPersistence: () => ({ coldLogMemo }),
@@ -183,12 +174,13 @@ test('控制器：启动清理投影缓存与冷日志缓存、替换域闭包',
   });
 
   const first = await controller.sweep('startup');
-  assert.equal(first.removedRecords, 60);
-  assert.equal(first.lastRemovedRecords, 60);
+  assert.equal(first.trimmedRecords, 60);
+  assert.equal(first.lastTrimmedRecords, 60);
   assert.equal(first.patchedDomains, 2);
-  assert.equal(table.size, 1);
+  assert.equal(table.size, 61);
   assert.equal([...table.keys()][0], 'live-1');
-  assert.equal(table.batches.length, 3, '60 条 / 25 批量应分 3 批');
+  assert.deepEqual(Object.keys(table.get('live-1').rows), ['title', 'timeline']);
+  assert.deepEqual(table.get('old-1').rows, { title: { val: 'old-1' } });
   assert.equal(coldLogMemo.size, 2, '第一次只标记首次看到时间，不立刻删');
   assert.equal(first.removedColdLogs, 0);
   assert.equal(gcCalls, 1, '启动大清理后主动 GC 一次');
@@ -196,14 +188,14 @@ test('控制器：启动清理投影缓存与冷日志缓存、替换域闭包',
   assert.ok(info.some((m) => m.includes('memory hygiene startup')));
   assert.equal(facility.reserved.has('alpha'), true);
 
-  // 新出现的旧会话记录也要被下一轮删掉。
+  // 下一轮不再重写已经裁剪的记录。
   const table2 = controller.snapshot();
   assert.equal(table2.sweeps, 1);
   assert.equal(table2.lastHeapUsedMb, 100);
 
   now = 1100;
   const second = await controller.sweep('interval');
-  assert.equal(second.lastRemovedRecords, 0);
+  assert.equal(second.lastTrimmedRecords, 0);
   assert.equal(second.lastRemovedColdLogs, 2);
   assert.equal(coldLogMemo.size, 0);
   assert.equal(gcCalls, 1, '低水位且无大清理时不额外 GC');
@@ -243,7 +235,7 @@ test('控制器：堆高水位强制 GC，临界水位清空冷日志缓存并�
   assert.ok(warns.some((m) => m.includes('heap pressure') && m.includes('critical')));
 });
 
-test('控制器：memoryHygiene=false 时完全不动作', async () => {
+test('控制器：readEnabled=false（组件停用）时完全不动作', async () => {
   const table = makeFakeTable(['live-1', 'old-1']);
   const { facility } = makeFakeFacility();
   const coldLogMemo = new Map([['old', {}]]);
@@ -326,9 +318,13 @@ test('installMemoryHygiene 接线：注入服务并暴露诊断', () => {
   };
   const logger = { info: () => {}, warn: () => {}, debug: () => {} };
   const result = installMemoryHygiene(fakeCtx, { readEnabled: () => true, logger });
-  assert.equal(injected.length, 2);
+  assert.equal(injected.length, 6);
+  assert.equal(injected[5].deps[0], 'sessionQuery');
   assert.deepEqual(injected[0].deps, ['sessionPersistence']);
-  assert.deepEqual(injected[1].deps, ['sessions', 'sessionProjectionCache', 'storageDomain']);
+  assert.deepEqual(injected[1].deps, ['agents', 'sessionController']);
+  assert.deepEqual(injected[2].deps, ['sessions', 'sessionProjectionCache', 'storageDomain']);
+  assert.deepEqual(injected[3].deps, ['sessionController', 'sessions', 'sessionProjectionCache', 'sessionPersistence']);
+  assert.deepEqual(injected[4].deps, ['workspaceRegistry', 'sessionController', 'sessionPersistence', 'sessions', 'sessionProjectionCache']);
 
   // 服务未就绪时诊断也能给明确结构（不是空）。
   const before = result.diagnostics();
@@ -341,7 +337,7 @@ test('installMemoryHygiene 接线：注入服务并暴露诊断', () => {
   injected[0].callback({ sessionPersistence: { coldLogMemo }, effect: (fn) => disposers.push(fn()) });
   const table = makeFakeTable(['live-1']);
   const { facility } = makeFakeFacility();
-  injected[1].callback({
+  injected[2].callback({
     sessions: { list: () => [{ id: 'live-1' }] },
     sessionProjectionCache: { table },
     storageDomain: facility,
@@ -361,11 +357,11 @@ test('context/diag 透出 memoryHygiene 快照；读取抛错时不拖垮诊断'
   const ctx = { get: () => undefined, logger: { info() {}, warn() {}, debug() {} } };
   const withSnapshot = createContextHandler({
     ctx,
-    readMemoryHygiene: () => ({ active: true, sweeps: 3, removedRecords: 42 }),
+    readMemoryHygiene: () => ({ active: true, sweeps: 3, trimmedRecords: 42 }),
   });
   const ok = await withSnapshot('diag', {});
   assert.equal(ok.ok, true);
-  assert.deepEqual(ok.value.memoryHygiene, { active: true, sweeps: 3, removedRecords: 42 });
+  assert.deepEqual(ok.value.memoryHygiene, { active: true, sweeps: 3, trimmedRecords: 42 });
 
   const broken = createContextHandler({
     ctx,
@@ -376,4 +372,20 @@ test('context/diag 透出 memoryHygiene 快照；读取抛错时不拖垮诊断'
   const fallback = await broken('diag', {});
   assert.equal(fallback.ok, true);
   assert.equal('memoryHygiene' in fallback.value, false);
+});
+
+test('内存组件诊断注册：挂载期间可读，卸载后恢复 undefined；读取抛错安全降级', () => {
+  assert.equal(readActiveMemoryHygieneDiagnostics(), undefined);
+  const release = registerMemoryHygieneDiagnostics(() => ({ active: true, sweeps: 7 }));
+  assert.deepEqual(readActiveMemoryHygieneDiagnostics(), { active: true, sweeps: 7 });
+  const releaseBroken = registerMemoryHygieneDiagnostics(() => {
+    throw new Error('boom');
+  });
+  assert.equal(readActiveMemoryHygieneDiagnostics(), undefined);
+  releaseBroken();
+  const releaseAgain = registerMemoryHygieneDiagnostics(() => ({ active: true, sweeps: 8 }));
+  release();
+  assert.deepEqual(readActiveMemoryHygieneDiagnostics(), { active: true, sweeps: 8 }, '旧释放函数不能清掉新的注册');
+  releaseAgain();
+  assert.equal(readActiveMemoryHygieneDiagnostics(), undefined);
 });

@@ -14,6 +14,8 @@ import {
   domainRetentionSupported,
   installMemoryHygiene,
   readActiveMemoryHygieneDiagnostics,
+  readLegacyMemoryHygieneEnabled,
+  registerLegacyMemoryHygieneSwitch,
   registerMemoryHygieneDiagnostics,
   selectColdLogDeletes,
   selectColdProjectionKeys,
@@ -388,4 +390,21 @@ test('内存组件诊断注册：挂载期间可读，卸载后恢复 undefined�
   assert.deepEqual(readActiveMemoryHygieneDiagnostics(), { active: true, sweeps: 8 }, '旧释放函数不能清掉新的注册');
   releaseAgain();
   assert.equal(readActiveMemoryHygieneDiagnostics(), undefined);
+});
+
+test('旧 memoryHygiene 开关兼容桥：默认启用、false 禁用、释放/抛错回默认', () => {
+  assert.equal(readLegacyMemoryHygieneEnabled(), true, '无主组件注册时默认允许巡检');
+  const releaseOff = registerLegacyMemoryHygieneSwitch(() => false);
+  assert.equal(readLegacyMemoryHygieneEnabled(), false, '旧配置 memoryHygiene=false 必须继续禁用巡检');
+  const releaseOn = registerLegacyMemoryHygieneSwitch(() => true);
+  assert.equal(readLegacyMemoryHygieneEnabled(), true);
+  releaseOff();
+  assert.equal(readLegacyMemoryHygieneEnabled(), true, '旧释放函数不能清掉新注册的读取器');
+  const releaseBroken = registerLegacyMemoryHygieneSwitch(() => {
+    throw new Error('boom');
+  });
+  assert.equal(readLegacyMemoryHygieneEnabled(), true, '读取抛错按启用兜底');
+  releaseBroken();
+  releaseOn();
+  assert.equal(readLegacyMemoryHygieneEnabled(), true);
 });

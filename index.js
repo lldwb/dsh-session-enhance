@@ -66,7 +66,10 @@ import {
   normalizeFirstByteTimeoutMs,
   normalizeIdleTimeoutMs,
 } from './lib/llm/timeouts.mjs';
-import { readActiveMemoryHygieneDiagnostics } from './lib/memory-hygiene.mjs';
+import {
+  readActiveMemoryHygieneDiagnostics,
+  registerLegacyMemoryHygieneSwitch,
+} from './lib/memory-hygiene.mjs';
 
 /** Cordis 插件名：与包根 specifier 同名。 */
 export const name = 'dsh-session-enhance';
@@ -148,9 +151,12 @@ export const Config = z.object({
   summaryToolCallArgChars: z.number().default(DEFAULT_TOOL_CALL_ARG_CHARS).volatile(),
   summaryTextChars: z.number().default(DEFAULT_TEXT_CHARS).volatile(),
   summaryKeepRecentMessages: z.number().default(DEFAULT_KEEP_RECENT_MESSAGES).volatile(),
-  // 宿主内存卫生/内存卸载已拆成独立组件「内存卸载」（memory/index.js，
-  // Loader 行 `dsh-session-enhance-memory`）：在「设置 → 插件 → 会话增强 →
-  // 包含的组件」里单独启停。原来的 `memoryHygiene` 布尔字段不再属于本行。
+  // 2.2.1：内存卸载已拆成独立组件「内存卸载」（memory/index.js，Loader 行
+  // `dsh-session-enhance-memory`），启停以组件行为准；本字段仅为兼容旧 profile
+  // 保留（不进入自绘设置页）：schemastery 会原样保留未知键而不报错，若直接删字段，
+  // 旧配置 `memoryHygiene: false` 会被静默忽略，原本关掉巡检的用户升级后反而重新开启。
+  // 这里仍接受该废弃键，通过 registerLegacyMemoryHygieneSwitch 让内存组件每轮读取。
+  memoryHygiene: z.boolean().default(true).volatile(),
 });
 
 export { BUILD };
@@ -171,6 +177,24 @@ export function apply(ctx, config) {
     pruneRatio: readOption(config, 'pruneRatio', 0.6),
     compactRatio: readOption(config, 'compactRatio', 0.8),
   });
+
+  // 2.2.1 兼容桥：旧 `memoryHygiene: false` 继续禁用「内存卸载」巡检，并提示改用组件行开关。
+  let warnedLegacyMemoryHygiene = false;
+  const readLegacyMemoryHygiene = () => {
+    const enabled = readOption(config, 'memoryHygiene', true) !== false;
+    if (!enabled && !warnedLegacyMemoryHygiene) {
+      warnedLegacyMemoryHygiene = true;
+      ctx.logger?.warn?.(
+        '[dsh-session-enhance] 配置键 memoryHygiene=false 已废弃但仍生效（内存巡检被禁用）；'
+          + '请改为停用「内存卸载」组件行（dsh-session-enhance-memory）',
+      );
+    }
+    return enabled;
+  };
+  ctx.effect(
+    () => registerLegacyMemoryHygieneSwitch(readLegacyMemoryHygiene),
+    'dsh-session-enhance: legacy memoryHygiene compatibility',
+  );
 
   const lookup = buildLookupTool(ctx);
   ctx.effect(() => ctx.tools.register(lookup), 'dsh-session-enhance: tool session_lookup');

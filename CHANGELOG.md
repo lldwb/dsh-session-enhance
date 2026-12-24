@@ -3,6 +3,16 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.2.1 — 2026-12-24
+
+### 补丁：旧 `memoryHygiene=false` 兼容桥 + 组件化契约回归 + 复盘文档
+
+- **兼容修复**：2.2.0 把内存卫生拆成独立组件后，主行 `memoryHygiene: false` 被 schemastery 静默保留但不再生效，原本关闭巡检的用户升级后会重新开启。现在主行仍声明废弃的 `memoryHygiene` 字段（不进入自绘设置页），通过共享读取器 `registerLegacyMemoryHygieneSwitch` / `readLegacyMemoryHygieneEnabled`（`lib/memory-hygiene.mjs`）兼容读取：显式为 `false` 时首次告警并继续禁用内存巡检；「内存卸载」组件每次巡检前读取该开关（无主行注册/读取抛错时默认启用，保持组件自身开关语义）。构建戳 `2026-12-24.2`。
+- **组件清单回归**：新增 `test/components.test.mjs` 三条——6 个 Loader 行 ↔ 入口导出 name ↔ 组件 locale（en/zh meta、zh 标题含汉字）↔ `exports`（`./<sub>`、`./<sub>/locale/*.json`）↔ `files` 覆盖；旧 `memoryHygiene: false` 全链路（主行注册 → 内存组件 `enabled=false`、告警一次、卸载清空）；默认配置启用且设置页不再暴露旧字段。`test/memory-hygiene.test.mjs` 增加兼容桥生命周期（默认/禁用/释放/抛错）用例。
+- **文档**：新增 `docs/retrospective-2.2.0.md`（2.2.0 事故取证、根因链、验证证据、三条新教训与 devkit 1.31.0 优化清单）；README 说明 `memoryHygiene` 兼容语义与组件行开关。
+- **验证**：`node --test "test/**/*.test.mjs"` **623/623 通过**；`check-plugin-lint` / `check-client-bundle` / `check-plugin-locale` / `check-tool-names` / `check-provider-configs` 全绿。真实 Loader web 沙箱（已销毁）：旧配置 `memoryHygiene: false` 启动后 `context/diag.memoryHygiene.enabled=false`、`sweeps=0`、`memory-hygiene.json` 不生成；移除旧键重启后 `enabled=true`、`sweeps=3`、`patchedDomains=3`、`warningCount=0`、诊断文件正常落盘。
+- **同步规范**：本复盘的教训已写入 `dsh-plugin-devkit` 1.31.0（`conventions.md` §3/§4/§7/§9 教训 11–13、skill `references/lifecycle-and-componentization.md`、子组件 locale 门禁）。
+
 ## 2.2.0 — 2026-12-24
 
 ### 新组件「内存卸载」+ 修复空闲卸载被当成会话移除（侧栏会话消失）

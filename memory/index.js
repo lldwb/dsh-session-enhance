@@ -39,7 +39,11 @@
  */
 
 import { BUILD } from '../lib/build.mjs';
-import { installMemoryHygiene, registerMemoryHygieneDiagnostics } from '../lib/memory-hygiene.mjs';
+import {
+  installMemoryHygiene,
+  readLegacyMemoryHygieneEnabled,
+  registerMemoryHygieneDiagnostics,
+} from '../lib/memory-hygiene.mjs';
 
 /** Cordis 插件名：与 Loader 行的 `name` 一致。 */
 export const name = 'dsh-session-enhance/memory';
@@ -56,7 +60,11 @@ export { BUILD };
  * @returns {void}
  */
 export function apply(ctx) {
-  const diagnostics = installMemoryHygiene(ctx, { logger: ctx.logger });
+  // 2.2.1：旧主行配置 `memoryHygiene: false` 通过共享兼容桥继续禁用巡检（并提示迁移到本组件行）。
+  const diagnostics = installMemoryHygiene(ctx, {
+    logger: ctx.logger,
+    readEnabled: () => readLegacyMemoryHygieneEnabled(),
+  });
   if (typeof ctx.effect === 'function') {
     ctx.effect(
       () => registerMemoryHygieneDiagnostics(diagnostics.diagnostics),

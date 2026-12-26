@@ -644,12 +644,16 @@ cordis.patch.yml        根作用域 insert 七行（不按 preset 挂载）
 scripts/repair-session-log.mjs   存量损坏日志修复工具（写坏 A/B）
 scripts/repair-missing-attachments.mjs   缺失图片附件引用修复工具
 scripts/lib/session-validator.mjs        从 app.asar 抽出官方 validateSessionLog 的共用校验器
+scripts/cua-approve-probe/               官方 CUA 确认链路的可复用真实 Loader 回归探针（开发用，勿装进日常 profile）
+docs/retrospective-*.md                  历轮开发复盘与经验教训（当前汇总见 docs/retrospective-2.3.0.md）
 test/                   单测（node --test）
 ```
 
 ```powershell
 node --test "test/**/*.test.mjs"   # 单测；离线、无模型
 ```
+
+**开发回归（电脑操作免确认 / 确认链路改动）**：headless 沙箱不含官方 `ui-cua` 原生提供方，无法真的启动桌面应用（部署缺口）；用仓库内可复用探针 `scripts/cua-approve-probe/` 经真实 `ctx.userQuestions.ask()` 与真实 Agent 验证确认链路。按该目录 `README.md` 的沙箱步骤安装并调用 `probe_cua_confirm`：官方三类应返回 `Allow for this session` / `Allow for this session` / `Got it`，generic / other-approval / model-impersonation 应落到 fallback-ok，诊断 `approved=3`、`delegated=3`、`errors=0`；再用 `disable-row.yml` 反证禁用 `dsh-session-enhance-cua` 行后三类全部变成 `fallback-human-ui`、诊断 `null`。历轮事故、根因与下次检查表见 [`docs/retrospective-2.3.0.md`](docs/retrospective-2.3.0.md)。
 
 改这个包时最容易踩的几点：
 
@@ -659,6 +663,7 @@ node --test "test/**/*.test.mjs"   # 单测；离线、无模型
 - **组件行文案走另一套逻辑**：`dsh-app-boot` 的 `readPluginMeta()` 对子路径 specifier **不读** `specifier/package.json`，标题 / 描述只来自 `<specifier>/locale/en.json` 的 `meta`，并且 `exports` 必须暴露 `<子路径>/locale/*.json`（否则静默回退到裸 specifier）。
 - **`node_modules` 形态会决定 client 半是否出现**：以 `link:` 指向源码目录安装时，client 半可能进不了页面清单；要验证 UI 就用 `pnpm pack` 打成 tarball 再装（真实目录）。
 - **改完必须回归**：`node --test` 看不见「插件没加载 / 槽位没声明 / 返回值过不了校验 / 路由被回退吃掉」，要在真实 Loader 与真实浏览器里各跑一遍。
+- **替官方确认自动作答的监听**：只认官方固定形状（id / intent / 标签 / 选项集合 / 问题模板 / Host 专属 detail / subject），其他问题与任何异常（含 logger 抛错、配置读取失败）一律 `next()` 交还官方；停用只停后续自动作答，不撤销官方已持久化授权；同形探针 + 禁用反证见 `scripts/cua-approve-probe/`。
 
 ## 安全提示
 

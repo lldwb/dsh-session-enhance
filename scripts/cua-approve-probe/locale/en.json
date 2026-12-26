@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Computer Use Auto-Approve Regression Probe",
+    "description": "Development regression probe: asks the same payload shapes as official CUA through the real userQuestions.ask and real Loader, checking auto answers, delegation of non-CUA questions, and diagnostics. Never install it into a daily profile."
+  }
+}

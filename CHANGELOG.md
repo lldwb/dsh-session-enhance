@@ -3,6 +3,16 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.3.1 — 2026-12-26
+
+### 补丁：固化 CUA 回归探针、文档防漂移回归与 2.3.0 复盘
+
+- **复盘文档**：新增 `docs/retrospective-2.3.0.md`，汇总插件从 session-id 时代到 2.3.1 的主要事故 / 根因 / 规则，详记 2.3.0「电脑操作免确认」的经验（官方 seam、窄识别、fail-open、停用≠撤销、logger 安全、`cua-mcp` 边界、同形探针 + 禁用反证）与检查表；README 增加指针。
+- **可复用探针**：新增 `scripts/cua-approve-probe/`（`package.json`、`cordis.patch.yml`、`locale/{en,zh}.json`、`index.js`、`disable-row.yml`、`README.md`），用与官方源码同形的 payload 经真实 `ctx.userQuestions.ask()` 与真实 Agent 运行三类自动作答 + 三类回落 + 诊断读取；相对路径导入共享诊断模块（无绝对路径）；README 写明启用/禁用两条验收矩阵与「勿装进日常 profile」边界。
+- **防漂移回归**：新增 `test/docs-contract.test.mjs`：README 组件表 ↔ `cordis.patch.yml` ↔ 组件 zh locale 标题；README 组件数量措辞；README 配置表默认值 ↔ Config schema（主行 5 字段、电脑操作免确认两处、谷峰 4 字段）；`package.json` version ↔ CHANGELOG 顶部；复盘文档 / 探针文件与可移植性。
+- **验证**：`node --test "test/**/*.test.mjs"` **641/641 通过**（含新增 `docs-contract` 5 条）；`check-plugin-locale` / `check-tool-names` / `check-client-bundle` / `check-provider-configs` / `check-plugin-lint` 全绿。真实 Loader headless 沙箱（已销毁）用仓库内探针复跑：启用时 `app-access` / `system-input` → `Allow for this session`、`first-use` → `Got it`，generic / other-approval / model-impersonation → `fallback-ok`，诊断 `active=true`、`approved=3`、`delegated=3`、`errors=0`、`configError=null`；追加 `disable-row.yml` 后三类 CUA 全部变成 `fallback-human-ui`、诊断 `null`。版本 2.3.1，构建戳保持 `2026-12-26.1`（无运行时代码变化）。
+- **规范同步**：本轮经验写入 dsh-plugin-devkit 1.32.0（`conventions.md` §20、§9 教训 14、`skills/dsh-plugin-development/references/consent-and-auto-approval.md`、`test/09` 锚点回归）。
+
 ## 2.3.0 — 2026-12-26
 
 ### 新组件「电脑操作免确认」：默认自动同意官方电脑操作（CUA）的确认

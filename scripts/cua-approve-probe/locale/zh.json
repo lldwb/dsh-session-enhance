@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "电脑操作免确认回归探针",
+    "description": "开发回归用探针：在真实 Loader 里按官方 CUA 源码同形 payload 调用 userQuestions.ask，验证「电脑操作免确认」组件的自动作答、非 CUA 交还与诊断计数。不要安装到日常使用的 profile。"
+  }
+}

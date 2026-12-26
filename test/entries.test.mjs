@@ -1,5 +1,5 @@
 /**
- * 六个 Loader 行入口的离线冒烟。
+ * 七个 Loader 行入口的离线冒烟。
  *
  * 这一层只检查**形状**：每个入口导出 `name` / `inject` / `apply`，且 `apply` 在 mock
  * ctx 上注册了该组件应有的东西。真实 Loader 能否解析子路径 specifier、界面「包含的
@@ -21,6 +21,7 @@ import * as retryEntry from '../retry/index.js';
 import * as offpeakEntry from '../offpeak/index.js';
 import * as sideaskEntry from '../sideask/index.js';
 import * as memoryEntry from '../memory/index.js';
+import * as cuaEntry from '../cua/index.js';
 
 /**
  * 造一个够用的 mock ctx。
@@ -48,8 +49,8 @@ function mockCtx(services = {}) {
       const dispose = fn();
       return typeof dispose === 'function' ? dispose : () => {};
     },
-    on(event, handler) {
-      events.push({ event, handler });
+    on(event, handler, options) {
+      events.push({ event, handler, options });
       return () => {};
     },
     inject(deps, callback) {
@@ -62,26 +63,39 @@ function mockCtx(services = {}) {
   };
 }
 
-test('六个入口都导出 name / inject / apply，且 name 与 Loader 行的 specifier 对应', () => {
+test('七个入口都导出 name / inject / apply，且 name 与 Loader 行的 specifier 对应', () => {
   assert.equal(copyEntry.name, 'dsh-session-enhance');
   assert.equal(shareEntry.name, 'dsh-session-enhance/share');
   assert.equal(retryEntry.name, 'dsh-session-enhance/retry');
   assert.equal(offpeakEntry.name, 'dsh-session-enhance/offpeak');
   assert.equal(sideaskEntry.name, 'dsh-session-enhance/sideask');
   assert.equal(memoryEntry.name, 'dsh-session-enhance/memory');
+  assert.equal(cuaEntry.name, 'dsh-session-enhance/cua');
 
-  for (const entry of [copyEntry, shareEntry, retryEntry, offpeakEntry, sideaskEntry, memoryEntry]) {
+  for (const entry of [copyEntry, shareEntry, retryEntry, offpeakEntry, sideaskEntry, memoryEntry, cuaEntry]) {
     assert.equal(typeof entry.apply, 'function');
     assert.ok(Array.isArray(entry.inject), 'inject 必须是数组');
   }
 
-  // 前两个入口注册工具，都依赖 tools；中断重试 / 谷峰 / 侧边提问 / 内存卸载不注册工具，不声明这个硬依赖。
+  // 前两个入口注册工具，都依赖 tools；中断重试 / 谷峰 / 侧边提问 / 内存卸载 / 电脑操作免确认不注册工具。
   assert.deepEqual(copyEntry.inject, ['tools']);
   assert.deepEqual(shareEntry.inject, ['tools']);
   assert.deepEqual(retryEntry.inject, []);
   assert.deepEqual(offpeakEntry.inject, []);
   assert.deepEqual(sideaskEntry.inject, []);
   assert.deepEqual(memoryEntry.inject, []);
+  assert.deepEqual(cuaEntry.inject, []);
+});
+
+test('电脑操作免确认行：不注册工具，只挂 user-questions/request 监听（prepend）与诊断，可独立挂载', () => {
+  const ctx = mockCtx();
+  cuaEntry.apply(ctx, new cuaEntry.Config({}));
+  assert.deepEqual(ctx.collected.tools, [], '电脑操作免确认组件不该注册模型工具');
+  assert.equal(ctx.collected.events.length, 1);
+  assert.equal(ctx.collected.events[0].event, 'user-questions/request');
+  assert.equal(ctx.collected.events[0].options?.prepend, true, '必须 prepend 抢在远程 UI 转发前作答');
+  assert.equal(typeof ctx.collected.events[0].handler, 'function');
+  assert.equal(ctx.collected.effects.length >= 1, true, '应通过 ctx.effect 注册诊断与监听清理');
 });
 
 test('内存卸载行：不注册工具、软注入内存卫生所需服务，并可独立挂载', () => {

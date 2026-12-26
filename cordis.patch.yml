@@ -1,12 +1,14 @@
-# dsh-session-enhance（显示名：会话增强）—— 全局挂载，六个可单独启停的组件。
+# dsh-session-enhance（显示名：会话增强）—— 全局挂载，七个可单独启停的组件。
 #
 # 2.0 起这个包向 Loader 插入多行（1.x 只有一行）；3.0.0 起包名由
 # `dsh-session-id` 改为 `dsh-session-enhance`（row id / specifier / RPC 前缀同步改名，
 # 旧名相关的历史标识见 README 的「3.0 改名」一节）；5.0.0 曾移除「失败重试」组件
 # （DSH 0.2.2 官方内置「继续生成」覆盖失败）；**5.2.0 新增「中断重试」组件**——
-# 只补官方不覆盖的「用户主动停止」场景；之后新增「梁谷」「侧边提问」；**本次新增
-# 「内存卸载」组件**——把宿主内存卫生（可重建缓存裁剪、存储域快照释放、历史按需压缩、
-# 空闲普通会话卸载）从主行拆成独立 Loader 行，可单独启停。
+# 只补官方不覆盖的「用户主动停止」场景；之后新增「梁谷」「侧边提问」；2.2.0 新增
+# 「内存卸载」组件——把宿主内存卫生（可重建缓存裁剪、存储域快照释放、历史按需压缩、
+# 空闲普通会话卸载）从主行拆成独立 Loader 行，可单独启停；**2.3.0 新增「电脑操作免确认」
+# 组件**——在 `user-questions/request` waterfall 上自动同意官方电脑操作（CUA）的应用访问、
+# 键鼠控制与首次使用确认，默认启用；停用该行后，后续确认恢复由官方界面逐次询问（已授予的会话授权保留）。
 #
 # | 行 id                       | Loader name                   | 组件     | 内容 |
 # |-----------------------------|-------------------------------|----------|------|
@@ -16,6 +18,7 @@
 # | `dsh-session-enhance-offpeak` | `dsh-session-enhance/offpeak` | 梁谷 | Agent hold 控制器 + RPC `/dsh-session-enhance-offpeak`（status / setEnabled / diag） |
 # | `dsh-session-enhance-sideask` | `dsh-session-enhance/sideask` | 侧边提问 | 创建只读会话 + 询问提示词 + 权限恢复；RPC `/dsh-session-enhance-sideask`（probe / create / setPreset / restore / forget） |
 # | `dsh-session-enhance-memory` | `dsh-session-enhance/memory` | 内存卸载 | 宿主内存卫生巡检 + 空闲普通会话卸载（卸载后补发冷态列表摘要）+ 历史压缩与解码队列保护；无工具、无浏览器界面 |
+# | `dsh-session-enhance-cua` | `dsh-session-enhance/cua` | 电脑操作免确认 | 自动同意官方 CUA 的 `cua-app-access` / `cua-system-input` / `cua-first-use` 确认；无工具、无浏览器界面 |
 #
 # ## 为什么第一行必须是「精确包名」
 #
@@ -24,17 +27,19 @@
 # client 半。所以携带 `client.js` 的那一行只能写 `dsh-session-enhance`——这也是唯一一行
 # 组件标题等于包根 `locale/`（即卡片标题「会话增强」）的原因。
 #
-# 六个组件的显示名分工：
+# 七个组件的显示名分工：
 # - 第一行读包根 `locale/`：标题「会话增强」（与卡片同名，因为它同时是主组件）；
 # - `share/locale/`：标题「会话分享」；
 # - `retry/locale/`：标题「中断重试」；
 # - `offpeak/locale/`：标题「谷峰插件」；
 # - `sideask/locale/`：标题「侧边提问」；
 # - `memory/locale/`：标题「内存卸载」。
+# - `cua/locale/`：标题「电脑操作免确认」。
 #
 # 为什么拆：界面上每个 Loader 行都是一个可单独启用/停用的「组件」，一行装多件事
 # 时用户只能整体开关。拆开后可以只留会话增强，关掉分享 / 中断重试 / 谷峰 / 侧边提问 /
-# 内存卸载；尤其是内存卸载，不需要它的人停用该行即可，不必连带关掉其它能力。
+# 内存卸载 / 电脑操作免确认；尤其是内存卸载与电脑操作免确认，不需要它的人停用该行即可，
+# 不必连带关掉其它能力。
 #
 # ## 停用某一行之后
 #
@@ -48,11 +53,13 @@
 #   （`data-interrupted-retry="hidden"`）；
 # - 谷峰行：`POST /dsh-session-enhance-offpeak` 同理 → 开关换成隐藏占位。
 # - 内存卸载行：没有界面元素，停用即停止巡检与卸载（内存占用回升，侧栏会话不受影响）。
+# - 电脑操作免确认行：没有界面元素，停用即不再自动作答后续 CUA 确认（官方确认卡片恢复；
+#   官方 CUA 已记录的会话授权保留）。
 #
 # 要完全移除界面按钮，停用第一行即可。
 #
-# 不按 preset 挂载：复制 id、查会话、分享会话、中断重试、梁谷调度、侧边提问与内存卸载
-# 都是 Web 外壳与任何模式的通用能力。
+# 不按 preset 挂载：复制 id、查会话、分享会话、中断重试、梁谷调度、侧边提问、内存卸载与
+# 电脑操作自动确认都是 Web 外壳与任何模式的通用能力。
 - insert:
     - id: dsh-session-enhance
       name: 'dsh-session-enhance'
@@ -66,3 +73,5 @@
       name: 'dsh-session-enhance/sideask'
     - id: dsh-session-enhance-memory
       name: 'dsh-session-enhance/memory'
+    - id: dsh-session-enhance-cua
+      name: 'dsh-session-enhance/cua'

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Computer Use Auto-Approve",
+    "description": "Automatically accepts official Computer Use (CUA) confirmation requests: application access is approved with \"Allow for this session\" (this session only), direct keyboard and mouse control is approved for the session, and the first-use notice is acknowledged. No confirmation card needs a human click; only the official CUA questions are recognized, while model questions, other approvals, and cua-mcp connection sessions still follow their own official flow. Disabling this component returns later CUA confirmations to the official UI (session grants already recorded by official CUA remain)."
+  }
+}

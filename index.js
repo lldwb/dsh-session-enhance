@@ -70,6 +70,7 @@ import {
   readActiveMemoryHygieneDiagnostics,
   registerLegacyMemoryHygieneSwitch,
 } from './lib/memory-hygiene.mjs';
+import { readActiveCuaAutoApproveDiagnostics } from './lib/cua-auto-approve.mjs';
 
 /** Cordis 插件名：与包根 specifier 同名。 */
 export const name = 'dsh-session-enhance';
@@ -303,6 +304,8 @@ export function apply(ctx, config) {
     readLlmTimeouts,
     // 内存卸载组件挂载时提供诊断；组件停用/未挂载时返回 undefined（字段省略）。
     readMemoryHygiene: readActiveMemoryHygieneDiagnostics,
+    // 电脑操作免确认组件挂载时提供诊断；组件停用/未挂载时返回 undefined（字段省略）。
+    readCuaAutoApprove: readActiveCuaAutoApproveDiagnostics,
   }));
 
   // 设置页由浏览器半自绘（「设置 → 插件 → 会话增强」），关掉自动生成页避免双页。

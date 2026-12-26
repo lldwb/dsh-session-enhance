@@ -16,6 +16,7 @@ import * as retryEntry from '../retry/index.js';
 import * as offpeakEntry from '../offpeak/index.js';
 import * as sideaskEntry from '../sideask/index.js';
 import * as memoryEntry from '../memory/index.js';
+import * as cuaEntry from '../cua/index.js';
 import {
   readActiveMemoryHygieneDiagnostics,
   readLegacyMemoryHygieneEnabled,
@@ -66,9 +67,9 @@ function makeCtx() {
   return { ctx, tools, injections, disposers, warnings };
 }
 
-test('六个组件行与入口、locale、exports、files 一一对应', () => {
+test('七个组件行与入口、locale、exports、files 一一对应', () => {
   const rows = readPatchRows(patchText);
-  assert.equal(rows.length, 6, 'cordis.patch.yml 应声明 6 个组件行');
+  assert.equal(rows.length, 7, 'cordis.patch.yml 应声明 7 个组件行');
   const expected = [
     ['dsh-session-enhance', 'dsh-session-enhance', copyEntry],
     ['dsh-session-enhance-share', 'dsh-session-enhance/share', shareEntry],
@@ -76,6 +77,7 @@ test('六个组件行与入口、locale、exports、files 一一对应', () => {
     ['dsh-session-enhance-offpeak', 'dsh-session-enhance/offpeak', offpeakEntry],
     ['dsh-session-enhance-sideask', 'dsh-session-enhance/sideask', sideaskEntry],
     ['dsh-session-enhance-memory', 'dsh-session-enhance/memory', memoryEntry],
+    ['dsh-session-enhance-cua', 'dsh-session-enhance/cua', cuaEntry],
   ];
   assert.deepEqual(rows.map((row) => [row.id, row.name]), expected.map(([id, name]) => [id, name]));
 

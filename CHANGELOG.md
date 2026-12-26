@@ -3,6 +3,20 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.3.0 — 2026-12-26
+
+### 新组件「电脑操作免确认」：默认自动同意官方电脑操作（CUA）的确认
+
+- **新增独立组件**：加载行 `dsh-session-enhance-cua`（specifier `dsh-session-enhance/cua`，目录 `cua/`，`cua/locale/{en,zh}.json`，`package.json` 的 `exports` / `files` 同步声明）。默认启用；停用该行后，后续 CUA 确认恢复由官方界面逐次询问（官方 CUA 已持久化的本会话应用授权、已读首次提示与当前 live Agent 的键鼠授权保留，不会被撤销），不影响其它组件，也没有界面残留。
+- **行为**：在根作用域以 `{ prepend: true }` 监听 `user-questions/request` waterfall，抢在远程 UI 转发前自动同意官方 CUA 的三类固定确认——`cua-app-access`（应用访问授权，选择官方 `intent.approve` = `Allow for this session`，仅当前会话）、`cua-system-input`（直接键鼠输入的会话级授权，选择同一官方 approve 标签）、`cua-first-use`（首次使用提示，选择 `Got it`）。不写入持久化的 `Always allow / Always deny`，不修改官方 CUA 配置与权限存储；官方在提问前执行的 `Always deny` / 会话拒绝并不经过该 waterfall，不会被绕过。
+- **识别边界**：按官方写死的 `intent.kind = 'approval'`、approve/reject 标签、问题模板、应用访问的 `intent.subject.name` 与精确选项集合（两选项无 remember / 四选项 `Always allow` + `Always deny`）、`cua-first-use` 的 Host 专属 `detail` 原文校验。模型 `ask_user_question`（legacy 与 timed 均不携带 `intent` / `detail`）、计划评审、bash 沙箱提权、插件管理、复用 id 的伪造提问，以及批次里混入的一条非 CUA 问题，都原样 `next()` 交给官方流程；`cua-mcp` 连接自己的 `cua-mcp-*` 会话也交由其自身 consent 配置；配置关闭对应类别、信号已中止、读取配置失败或组件内部异常也一律 `next()`（fail-open 到人工确认），既不误放行也不吞掉提问。日志告警自身抛错同样不会阻断 `next()` 或让组件激活失败。
+- **配置与诊断**：`cua/index.js` 的 `Config` 声明三个 volatile 布尔字段 `autoApproveApps` / `autoApproveSystemInput` / `autoAcknowledgeFirstUse`（默认值来自 `DEFAULT_CUA_AUTO_APPROVE_CONFIG` 单一来源，保存后热更新）。诊断通过 `registerCuaAutoApproveDiagnostics` / `readActiveCuaAutoApproveDiagnostics`（`lib/cua-auto-approve.mjs`）注册，主组件 `context/diag.cuaAutoApprove` 透出 `active`、`approved`（自动作答次数）、`appAccess`、`systemInput`、`firstUse`、`delegated`、`errors`、`lastApproved`、`lastDelegated`、`lastError`、`config`、`configError`（读配置失败时 `config=null`，不伪装默认值）；组件停用时字段省略。
+- **组件清单与文档**：`cordis.patch.yml` 插入第 7 行；包根 `locale/en.json` / `zh.json`、`package.json` description/meta/keywords 同步；README 改为七个组件并新增「电脑操作免确认（官方 CUA）」章节、配置行、停用行为与安全提示；构建戳 `2026-12-26.1`。
+- **独立审查加固**：① `logger.warn` 自身抛错不再阻断 `next()` 或导致组件激活失败（告警包在安全 `try/catch`）；② `cua-app-access` 识别进一步收紧——要求 `intent.subject.name` 与问题点名的应用名一致，remember 精确为 `Always allow / Always deny`，options 数量/标签集合严格匹配官方两选项或四选项形态；③ 主动跳过 `cua-mcp-*` 连接的 Agent，让 `cua-mcp` 自己的 `allow/elicit` consent 配置继续生效；④ 配置读取收敛为 `readCuaAutoApproveConfig` + `DEFAULT_CUA_AUTO_APPROVE_CONFIG` 单一来源，读失败时诊断 `config=null` 并记 `configError`；⑤ 文档精确说明停用组件只影响之后的确认，官方已记录的会话授权/首次提示保留。
+- **测试**：新增 `test/cua-auto-approve.test.mjs` 12 条（官方三类形状、伪造/非官方/缺 subject/畸形 remember 拒绝、混合批次、按类别关闭、abort、cua-mcp 跳过、volatile 热更新、异常 fail-open（含 logger 抛错）、诊断注册生命周期、`context/diag` 聚合与 `config=null`、入口 apply 与停用清理）；更新 `test/components.test.mjs`（7 行）与 `test/entries.test.mjs`（7 个入口与监听形状）。全量 `node --test "test/**/*.test.mjs"` **636/636 通过**。
+- **真实 Loader 回归**（headless 沙箱，已销毁；临时探针插件不入库；headless 模板不含官方 `ui-cua` / CUA 原生提供方，属部署缺口，因此用与官方源码同形的探针 payload 经真实 `ctx.userQuestions.ask()` 与真实 Agent 作用域验证，未在沙箱里实际启动桌面应用）：真实模型调用探针 `probe_cua_confirm`——`cua-app-access` → `Allow for this session`、`cua-system-input` → `Allow for this session`、`cua-first-use` → `Got it`；generic、other-approval、model-impersonation 三类均交给 fallback answerer（`fallback-ok`）；诊断 `active=true`、`approved=3`（appAccess/systemInput/firstUse 各 1）、`delegated=3`、`errors=0`、`configError=null`。反证：同一探针在 extra patch 禁用 `dsh-session-enhance-cua` 行后，三类 CUA 全部落到 fallback answerer（`fallback-human-ui`），诊断 `null`。
+- **静态门禁**：`check-plugin-locale`、`check-tool-names`、`check-client-bundle`、`check-plugin-lint`、`check-provider-configs`、`check-plugin-release` 全绿（见提交信息/收尾验证记录）。
+
 ## 2.2.1 — 2026-12-24
 
 ### 补丁：旧 `memoryHygiene=false` 兼容桥 + 组件化契约回归 + 复盘文档

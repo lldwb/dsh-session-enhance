@@ -1,6 +1,6 @@
 # 会话增强 · dsh-session-enhance
 
-**一个插件包，六个可单独启停的组件**，补齐 DSH 里「会话」这一层的能力：按 ID 查看任意会话与它的整棵子代理树、对长会话做概览 / 检索 / 定点精读、把会话分享成免登录只读链接、用户主动停止的一轮可以重试、在右侧栏开一个临时只读的「侧边提问」会话、按 DeepSeek 官方空闲 / 高峰时段自动暂停与恢复的「谷峰插件」，以及负责宿主内存卫生的「内存卸载」（清理可重建缓存、按需压缩已写盘历史、卸载空闲普通会话）。第一个组件还带**分级上下文压缩**（自动 / 手动，设置页可开关）与**模型请求的两道流式超时**（首字节 / 静默，设置页「超时配置」）。
+**一个插件包，七个可单独启停的组件**，补齐 DSH 里「会话」这一层的能力：按 ID 查看任意会话与它的整棵子代理树、对长会话做概览 / 检索 / 定点精读、把会话分享成免登录只读链接、用户主动停止的一轮可以重试、在右侧栏开一个临时只读的「侧边提问」会话、按 DeepSeek 官方空闲 / 高峰时段自动暂停与恢复的「谷峰插件」、负责宿主内存卫生的「内存卸载」（清理可重建缓存、按需压缩已写盘历史、卸载空闲普通会话），以及默认放行官方电脑操作确认的「电脑操作免确认」。第一个组件还带**分级上下文压缩**（自动 / 手动，设置页可开关）与**模型请求的两道流式超时**（首字节 / 静默，设置页「超时配置」）。
 
 给谁用：在 DSH（DeepSeek Harness）里跑长任务、需要复盘历史会话、需要把会话发给别人看、或想让会话只在空闲时段跑的人。
 
@@ -10,13 +10,13 @@
 
 ## 加载方式
 
-加载方式：常驻（理由：UI 类 + 诊断类 + 启动类——界面组件与「内存卸载」巡检随宿主启动常驻，4 个 `session_*` 会话查询工具与 `session_share` 要求随时可用）
+加载方式：常驻（理由：UI 类 + 诊断类 + 启动类——界面组件、「内存卸载」巡检与「电脑操作免确认」监听随宿主启动常驻，4 个 `session_*` 会话查询工具与 `session_share` 要求随时可用）
 
 界面 / 设置页本身不占模型 schema；四个查询工具是「用户从界面复制一个会话 id 就要能立刻查」的诊断能力，藏到技能门控后面反而会被漏用，所以常驻。
 
 工具是否对某个会话可见由 Agent 预设决定：`chat` 预设只允许 `web_search` / `web_fetch`，本插件的 `session_*` / `session_share` 在 `chat` 会话中不可调用（会返回 `UNKNOWN_TOOL`）；需要这些能力请在 `standard` 等预设下使用（侧边提问从 `chat` 会话发起时会自动改用 `standard`，见「侧边提问」）。
 
-## 六个组件
+## 七个组件
 
 | 组件（界面显示名） | Loader 行 id | Loader name | 提供什么 |
 |---|---|---|---|
@@ -26,10 +26,11 @@
 | 侧边提问 | `dsh-session-enhance-sideask` | `dsh-session-enhance/sideask` | 右侧栏标签（页面型 + guide 卡片）、标题栏入口、选中文字后的「引用文本 / 侧边提问」合并弹层 + RPC `/dsh-session-enhance-sideask`（probe / create / setPreset / restore / forget） |
 | 谷峰插件 | `dsh-session-enhance-offpeak` | `dsh-session-enhance/offpeak` | 标题栏右上角的相位开关 + 新建会话页的开关 + Host 的 Agent hold 控制器 + RPC `/dsh-session-enhance-offpeak`（status / setEnabled / diag） |
 | 内存卸载 | `dsh-session-enhance-memory` | `dsh-session-enhance/memory` | 宿主内存卫生巡检：释放可重建缓存与存储域快照保留、按需压缩已写盘历史、大日志解码串行化、空闲普通会话卸载（卸载后补发冷态列表摘要）；无工具、无界面、无配置字段 |
+| 电脑操作免确认 | `dsh-session-enhance-cua` | `dsh-session-enhance/cua` | 自动同意官方电脑操作（Computer Use / CUA）的三类确认：应用访问授权（`Allow for this session`，仅当前会话）、直接键鼠输入授权、首次使用提示；只认官方固定问题，模型提问与其它审批照常交给官方界面；无工具、无界面，三个可热更新的布尔配置字段 |
 
-六个组件互相独立：只装 Host 半也能查会话；只装浏览器半也能分享 / 中断重试 / 侧边提问 / 切谷峰开关；不需要内存卸载时停用对应行即可，其它组件照常工作。会话 ID 的复制由官方 `ui-workspace` 提供（标题栏 `⋯` 菜单与侧栏会话菜单里的「复制会话 ID」）。
+七个组件互相独立：只装 Host 半也能查会话；只装浏览器半也能分享 / 中断重试 / 侧边提问 / 切谷峰开关；不需要内存卸载或电脑操作免确认时停用对应行即可，其它组件照常工作。会话 ID 的复制由官方 `ui-workspace` 提供（标题栏 `⋯` 菜单与侧栏会话菜单里的「复制会话 ID」）。
 
-**为什么第一行必须是精确包名**：浏览器半由 `@deepseek-ai/dsh-client-modules` 按 Loader 行收集，`locatePkgJson()` 只接受精确包名——`pkg/sub` 这种子路径 specifier 直接返回 `undefined`，那一行就不会有 client 半。所以携带 `client.js` 的那一行只能写 `dsh-session-enhance`；这也是唯一一行组件标题等于包根 `locale/`（即卡片标题「会话增强」）的原因。另外五行是子路径，各自有 `share/locale/`、`retry/locale/`、`sideask/locale/`、`offpeak/locale/`、`memory/locale/`，所以能叫「会话分享」「中断重试」「侧边提问」「谷峰插件」「内存卸载」。
+**为什么第一行必须是精确包名**：浏览器半由 `@deepseek-ai/dsh-client-modules` 按 Loader 行收集，`locatePkgJson()` 只接受精确包名——`pkg/sub` 这种子路径 specifier 直接返回 `undefined`，那一行就不会有 client 半。所以携带 `client.js` 的那一行只能写 `dsh-session-enhance`；这也是唯一一行组件标题等于包根 `locale/`（即卡片标题「会话增强」）的原因。另外六行是子路径，各自有 `share/locale/`、`retry/locale/`、`sideask/locale/`、`offpeak/locale/`、`memory/locale/`、`cua/locale/`，所以能叫「会话分享」「中断重试」「侧边提问」「谷峰插件」「内存卸载」「电脑操作免确认」。
 
 ## 安装
 
@@ -41,7 +42,7 @@ dsh plugin add .
 
 也可以直接把本地目录交给 `dsh plugin add <插件目录>`。运行时只依赖 `@deepseek-ai/schemastery`（声明配置 schema，随 DSH 提供），默认零配置即可用。
 
-装完 / 换版本后**重启 DSH**（Loader 树在进程启动时按 profile 与各 bundle 的 patch 合成，新增 Loader 行与 Host 半改动都只在重启后生效）。之后「设置 → 插件 → 会话增强 → 包含的组件」里能看到 6 个组件，每个都有独立开关。
+装完 / 换版本后**重启 DSH**（Loader 树在进程启动时按 profile 与各 bundle 的 patch 合成，新增 Loader 行与 Host 半改动都只在重启后生效）。之后「设置 → 插件 → 会话增强 → 包含的组件」里能看到 7 个组件，每个都有独立开关。
 
 ## 生效方式（改了代码或字典之后）
 
@@ -69,6 +70,34 @@ dsh plugin add .
 
 **已知边界**：本模块释放可重建缓存、快照引用与符合条件的空闲实例，**不删除或缩短活跃会话的事件日志**；跨天超大会话仍应分阶段或开新会话，必要时重启宿主释放瞬态堆。冷会话在缓存被清理后首次打开需要重放一次日志（更慢但不丢数据）。
 
+## 电脑操作免确认（官方 CUA）
+
+「电脑操作免确认」组件（Loader 行 `dsh-session-enhance-cua`，默认启用）自动同意官方电脑操作（Computer Use / CUA）发出的三类确认，让官方电脑操作工具在启用期间不需要人工点击确认卡片：
+
+- **应用访问授权**（`cua-app-access`）：选择官方 approve 标签 `Allow for this session`，**只放行当前会话**，不改写持久化的 `Always allow / Always deny`；
+- **直接控制键盘 / 鼠标**（`cua-system-input`）：选择同一个官方 approve 标签，让当前会话的直接键鼠输入授权直接通过；
+- **首次使用提示**（`cua-first-use`）：选择 `Got it`，让官方按正常流程记录已读，不再弹出介绍卡片。
+
+实现方式：官方 CUA 的三类确认都通过 `ctx.userQuestions.ask()` 发出，进入根作用域的 `user-questions/request` waterfall。组件在根作用域以 `prepend` 注册监听器，抢在远程 UI 转发之前返回答案，因此不弹确认卡片；该监听随宿主启动常驻，不注册任何模型工具、不挂浏览器界面。
+
+只识别官方 CUA 的固定形状：`cua-app-access` / `cua-system-input` 必须是 `intent.kind = 'approval'`、approve / reject 为官方写死的 `Allow for this session` / `Deny`、问题文案匹配官方模板；应用访问还要求 `intent.subject.name` 等于问题里点名的应用名，并精确匹配官方两选项（无 remember）或四选项（`Always allow` / `Always deny`）形态，`remember` 标签不精确也会拒绝识别；`cua-first-use` 必须是固定标题、单个 `Got it` 选项、无 intent，并且 `detail` 是官方 Host 专属的长文案原文（模型侧 `ask_user_question` 不携带 `intent` / `detail`，无法伪造）。模型提问、计划评审、bash 沙箱提权、插件管理等其它审批、以及批次里混入的一条非 CUA 问题，都会原样交给下一个 answerer，官方界面照常出现。读取配置失败、信号已中止或组件内部抛错时也一律调用 `next()`（fail-open 到人工确认），不拒绝、不吞掉提问；日志告警自身异常也不会阻断 `next()`。
+
+**不覆盖什么**：官方 CUA 自己的总开关与配置（例如 CUA 插件里关闭电脑操作、启用 `blockSystemInput`、或把 `requireSystemInputApproval` 设为 `false`）；用户此前保存的 `Always deny` / 当前会话的拒绝（官方在提问前就会直接拒绝，不经过这个 waterfall）；文件沙箱或工具层的提权审批（那属于文件权限，不是电脑操作确认）；子代理直接请求系统键鼠（官方本身禁止）；官方 `cua-mcp` 连接自己的 Agent（会话 id 以 `cua-mcp-` 开头，组件主动跳过并记 `lastDelegated.reason = 'cua-mcp'`，交由 `cua-mcp` 自己的 `allow` / `elicit` consent 配置处理，避免在 MCP 部署里抢答 `elicit` 请求）。本组件不修改官方 CUA 的权限存储与配置。
+
+**配置**：「设置 → 插件 → 会话增强 → 包含的组件 → 电脑操作免确认」有三个布尔字段，默认全部开启，均为 volatile（保存后下一次确认立即按新值处理）：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `autoApproveApps` | `true` | 自动同意 `cua-app-access` 应用访问授权（选择 `Allow for this session`） |
+| `autoApproveSystemInput` | `true` | 自动同意 `cua-system-input` 直接键鼠输入授权 |
+| `autoAcknowledgeFirstUse` | `true` | 自动确认 `cua-first-use` 首次使用提示（选择 `Got it`） |
+
+关闭某一项只是把该类别交还官方确认流程（`next()`），不会拒绝请求；停用整行后，后续三类确认都交还官方界面逐次询问。两种关闭方式都不会删除或撤销官方 CUA 自己已记录的状态——已授予的本会话应用授权、已读的首次使用提示与当前 live Agent 的键鼠授权由官方保留，因此停用后它们不会重新弹确认；新会话 / 新应用会重新走官方询问。
+
+**诊断**：主组件与「电脑操作免确认」组件同时启用时，`context/diag` 的 `cuaAutoApprove` 字段给出 `active`、`approved`、`appAccess`、`systemInput`、`firstUse`、`delegated`、`errors`、`lastApproved`、`lastDelegated`、`lastError`、`config`、`configError` 快照；组件停用时该字段省略。`approved` 统计自动作答次数（官方调用方收到答案后仍会复查 abort，因此不严格等于最终授权成功次数）。`lastDelegated.reason` 可区分 `not-cua`（非官方 CUA 提问，交还官方）、`disabled`（对应类别被配置关闭）、`aborted`（请求已中止）、`cua-mcp`（mcp 连接自己的会话，主动跳过）与 `error`（组件内部异常，已告警并交还）；`config` 读取失败时为 `null`，原因记在 `configError`。
+
+**生效方式**：属于 Host 半，新增或改代码后需要重启 DSH；该组件没有界面元素，停用后不会留下按钮残留。
+
 ## 会话 ID 的三种写法
 
 同一个会话有三种合法写法，四个查询工具与 `session_share` 都认：
@@ -83,7 +112,7 @@ dsh plugin add .
 
 ## 工具
 
-六个组件一共注册 5 个工具：`session_overview` / `session_grep` / `session_read` / `session_lookup` 属于「会话增强」组件，`session_share` 属于「会话分享」组件；中断重试、侧边提问、谷峰插件与内存卸载都不注册模型工具。重启后需要冷恢复子智能体时使用官方 `list_agents` + `send_message`（见下文）。
+七个组件一共注册 5 个工具：`session_overview` / `session_grep` / `session_read` / `session_lookup` 属于「会话增强」组件，`session_share` 属于「会话分享」组件；中断重试、侧边提问、谷峰插件、内存卸载与电脑操作免确认都不注册模型工具。重启后需要冷恢复子智能体时使用官方 `list_agents` + `send_message`（见下文）。
 
 ### 先概括、再检索、后精读：`session_overview` / `session_grep` / `session_read`
 
@@ -486,6 +515,7 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 - 停用**中断重试** → composer 右侧的重试按钮换成隐藏占位（`data-interrupted-retry="hidden"`）；
 - 停用**谷峰插件** → 标题栏开关换成隐藏占位（`data-offpeak-hidden="disabled"`，不渲染 `data-dsh-offpeak-button`），Host 释放该会话的 hold，会话立即恢复正常运行；
 - 停用**内存卸载** → 宿主停止巡检、历史压缩、解码队列保护与空闲会话卸载（不再有 `evicted idle agent` 日志），侧栏会话与其它组件不受影响；
+- 停用**电脑操作免确认** → 不再自动作答后续官方 CUA 确认，应用访问、直接键鼠输入与首次使用提示恢复由官方界面请求确认；官方 CUA 已记录的本会话应用授权、已读首次提示与当前 live Agent 键鼠授权保留，其它组件不受影响；
 - 停用**会话增强**（第一行）→ 浏览器半的界面（分享 / 中断重试 / 谷峰开关 / 侧边提问等）随 client 半一起消失，四个查询工具也不可用；
 - 重新启用后（桌面版重开应用 / 浏览器版刷新页面），按钮自动回来（探测只做一次，不写任何持久缓存）。
 
@@ -508,6 +538,16 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 ### 「内存卸载」行（设置 → 插件 → 会话增强 → 包含的组件 → 内存卸载）
 
 该行没有配置字段：在「包含的组件」里启用/停用这一行就是宿主内存卫生的总开关。启用时启动即巡检一次，此后每 10 秒一次；阈值与各项行为见上文「内存卸载（宿主内存卫生）」。旧 profile 里主行的 `memoryHygiene: false` 仍会通过兼容桥禁用巡检，但属于废弃写法，建议改停用本组件行。
+
+### 「电脑操作免确认」行（设置 → 插件 → 会话增强 → 包含的组件 → 电脑操作免确认）
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `autoApproveApps` | `true` | 自动同意官方 `cua-app-access` 应用访问授权（选择 `Allow for this session`） |
+| `autoApproveSystemInput` | `true` | 自动同意官方 `cua-system-input` 直接键鼠输入授权 |
+| `autoAcknowledgeFirstUse` | `true` | 自动确认官方 `cua-first-use` 首次使用提示（选择 `Got it`） |
+
+三个字段都是 volatile，保存后热更新；显式写 `false` 只是把该类确认交还官方界面。字段缺失（未配置）按默认 `true` 补齐；运行时读取配置抛错则本次确认交还官方界面（fail-open），诊断记 `errors` 与 `configError`。启用/停用这一行本身就是总开关；行为、识别范围与不覆盖项见上文「电脑操作免确认（官方 CUA）」。
 
 ### 「谷峰插件」行（设置 → 插件 → 会话增强 → 包含的组件 → 谷峰插件）
 
@@ -593,13 +633,14 @@ retry/index.js          组件③入口：中断监听 + RPC 通道
 offpeak/index.js        组件④入口：hold 控制器 + RPC 通道 + 节假日自动更新；Config 五字段
 sideask/index.js        组件⑤入口：创建只读会话 + 权限预设恢复 + RPC 通道
 memory/index.js         组件⑥入口：宿主内存卫生巡检 + 空闲卸载与冷摘要补发 + 历史压缩/解码队列；无配置字段
-locale/                 包根词典（卡片标题与组件①共用）；share|retry|offpeak|sideask|memory/locale/ 是各组件的
+cua/index.js            组件⑦入口：user-questions/request 监听自动同意官方 CUA 三类确认；Config 三字段
+locale/                 包根词典（卡片标题与组件①共用）；share|retry|offpeak|sideask|memory|cua/locale/ 是各组件的
 lib/                    业务实现：tools/（各工具 schema）、compact/（分级压缩）、offpeak/（时段与存储）、
                         retry/、sideask/、shares.mjs、render.mjs、public.mjs、rpc.mjs、service.mjs、
                         memory-hygiene.mjs、agent-eviction.mjs、sidebar-cache.mjs、query-cache.mjs、
-                        history-packing.mjs、decode-queue.mjs
+                        history-packing.mjs、decode-queue.mjs、cua-auto-approve.mjs
 client.js               浏览器半：全部界面 + 对话框 + toast + i18n + 设置页卡片
-cordis.patch.yml        根作用域 insert 六行（不按 preset 挂载）
+cordis.patch.yml        根作用域 insert 七行（不按 preset 挂载）
 scripts/repair-session-log.mjs   存量损坏日志修复工具（写坏 A/B）
 scripts/repair-missing-attachments.mjs   缺失图片附件引用修复工具
 scripts/lib/session-validator.mjs        从 app.asar 抽出官方 validateSessionLog 的共用校验器
@@ -624,6 +665,7 @@ node --test "test/**/*.test.mjs"   # 单测；离线、无模型
 - **分享链接是免登录的**：任何拿到链接的人都能读那份会话快照。不要分享含密钥 / 隐私内容的会话；撤销后立即失效。
 - **侧边会话是只读档位**：fail-closed；但「保留」会把它切成可写的普通会话，此时它就是一条普通会话。
 - **自动压缩会改写历史表层**：L1 / L2 通过官方替换协议改写旧的工具结果与消息（不可逆），关闭 `autoCompact` 即交还官方策略。
+- **电脑操作免确认默认放行官方 CUA 确认**：启用期间，模型可在没有人工点击确认的情况下启动/操作应用并直接控制键盘鼠标；需要人工把关时停用 `dsh-session-enhance-cua` 行，或用配置只关闭应用访问 / 键鼠输入 / 首次提示的自动确认。停用只影响之后的新确认，官方 CUA 已记录的会话授权不会自动撤销。它不会绕过官方已保存的永久拒绝、CUA 总开关与文件沙箱提权审批；`cua-mcp` 连接自己的会话（`cua-mcp-*`）由组件主动跳过，继续按其自身 consent 配置处理。
 - **修复脚本会写会话日志**：默认 dry-run，`--apply` 才写且先备份；有并发写入时拒绝写回。先 dry-run 复核报告再 `--apply`。
 
 ## 仓库与许可

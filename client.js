@@ -188,20 +188,21 @@ window.__ModuleLoader__.load({
 
       // 设置页：自动压缩
       'settings.title': 'Session Enhance',
-      'settings.summary': 'Tiered context compaction, the auto-compaction toggle, and model-request timeouts.',
+      'settings.summary': 'Tiered context compaction and the auto-compaction toggle.',
       'settings.autoCompact': 'Auto compaction',
       'settings.autoCompactHint':
         'When on, before every model request: at 60% of the effective context window, oversized tool results are pruned in one batch (no model call); at 80%, older history is pruned and summarized in one transaction, so the prefix cache breaks only once. When off, only manual compaction runs.',
       'settings.timeoutsTitle': 'Timeout configuration',
+      'settings.timeoutsSummary': 'Streaming first-byte and idle timeouts for model requests (in seconds, 0–600; 0 disables that gate).',
       'settings.firstByteTimeout': 'Streaming first-byte timeout',
       'settings.firstByteTimeoutHint':
-        'Maximum wait for the first data block; 1–120 seconds, default 60 seconds',
-      'settings.firstByteTimeoutInvalid': 'Enter a whole number from 1 to 120 (seconds)',
+        'Maximum wait for the first data block; 0–600 seconds, default 120 seconds, 0 disables this gate',
+      'settings.firstByteTimeoutInvalid': 'Enter a whole number from 0 to 600 (seconds)',
       'settings.firstByteHelpLabel': 'Streaming first-byte timeout help',
       'settings.idleTimeout': 'Streaming idle timeout',
       'settings.idleTimeoutHint':
-        'Maximum gap between data blocks; 60–600 seconds, 0 disables (prevents mid-stream hangs)',
-      'settings.idleTimeoutInvalid': 'Enter 0 or a whole number from 60 to 600 (seconds)',
+        'Maximum gap between data blocks; 0–600 seconds, default 180 seconds, 0 disables this gate (prevents mid-stream hangs)',
+      'settings.idleTimeoutInvalid': 'Enter a whole number from 0 to 600 (seconds)',
       'settings.idleHelpLabel': 'Streaming idle timeout help',
       'settings.overridden': 'overridden',
       'settings.reset': 'Reset',
@@ -319,18 +320,19 @@ window.__ModuleLoader__.load({
 
       // 设置页：自动压缩
       'settings.title': '会话增强',
-      'settings.summary': '分级上下文压缩、自动压缩开关与模型请求超时。',
+      'settings.summary': '分级上下文压缩与自动压缩开关。',
       'settings.autoCompact': '自动压缩',
       'settings.autoCompactHint':
         '开启后，每次模型请求前：有效上下文窗口用到 60% 时，把所有超大工具输出一次性批量清理（不调用模型）；用到 80% 时，先清理再摘要较早历史，两者在同一个事务里完成，只断一次前缀缓存。关闭时只保留手动压缩。',
       'settings.timeoutsTitle': '超时配置',
+      'settings.timeoutsSummary': '模型请求的两道流式超时（首字节 / 静默），按秒配置，范围 0-600，填 0 关闭该道闸。',
       'settings.firstByteTimeout': '流式首字节超时',
-      'settings.firstByteTimeoutHint': '等待首个数据块的最大时间，范围 1-120 秒，默认 60 秒',
-      'settings.firstByteTimeoutInvalid': '请输入 1-120 的整数（秒）',
+      'settings.firstByteTimeoutHint': '等待首个数据块的最大时间，范围 0-600 秒，默认 120 秒，填 0 禁用',
+      'settings.firstByteTimeoutInvalid': '请输入 0-600 的整数（秒）',
       'settings.firstByteHelpLabel': '流式首字节超时说明',
       'settings.idleTimeout': '流式静默超时',
-      'settings.idleTimeoutHint': '数据块之间的最大间隔，范围 60-600 秒，填 0 禁用（防止中途卡住）',
-      'settings.idleTimeoutInvalid': '请输入 0 或 60-600 的整数（秒）',
+      'settings.idleTimeoutHint': '数据块之间的最大间隔，范围 0-600 秒，默认 180 秒，填 0 禁用（防止中途卡住）',
+      'settings.idleTimeoutInvalid': '请输入 0-600 的整数（秒）',
       'settings.idleHelpLabel': '流式静默超时说明',
       'settings.overridden': '已覆盖',
       'settings.reset': '恢复默认',
@@ -380,6 +382,14 @@ window.__ModuleLoader__.load({
 
     /** 自动压缩开关的配置字段名（与 Host 半 `Config` 一致）。 */
     const AUTO_COMPACT_FIELD = 'autoCompact';
+    /**
+     * 「超时配置」组件的设置命名空间 = 独立 Loader 行 id。
+     *
+     * 与 `timeout/index.js` 的 `SETTINGS_NAMESPACE`（row id）同源；客户端配置卡片
+     * 按 `plugins.row.config` 的 `<包名>#<行 id>` 键注册，Host 服务停用该行后卡片自动撤下。
+     */
+    const TIMEOUT_SETTINGS_NS = 'dsh-session-enhance-timeout';
+    const TIMEOUT_ROW_CONFIG_KEY = `${SETTINGS_NS}#${TIMEOUT_SETTINGS_NS}`;
     // 宿主内存卫生/内存卸载不属于本行的配置：它是独立的「内存卸载」组件
     // （Loader 行 `dsh-session-enhance-memory`），在「包含的组件」里单独启停。
 
@@ -2966,7 +2976,7 @@ window.__ModuleLoader__.load({
     }
     // #endregion
 
-    // #region 设置页：自动压缩开关
+    // #region 设置页：自动压缩开关（主行）与独立「超时配置」组件行
     //
     // 「设置 → 插件 → 已安装 → 会话增强」的配置卡片由本 bundle 自绘：Host 半声明
     // `Config`（autoCompact，volatile），客户端用 SettingsFormModel 做「暂存 → 保存」，
@@ -3201,27 +3211,19 @@ window.__ModuleLoader__.load({
         state,
         onSave: props.save,
         onDiscard: props.discard,
-        children: jsxs('div', {
+        children: jsx('div', {
           style: { display: 'flex', flexDirection: 'column', gap: '20px' },
-          children: [
-            jsx(AutoCompactToggleRow, {
-              id: 'plugin-config-session-enhance-autocompact',
-              t,
-              label: t('settings.autoCompact'),
-              hint: t('settings.autoCompactHint'),
-              checked: state.autoCompact.text !== 'false',
-              overridden: state.autoCompact.overridden,
-              disabled: !state.writable,
-              onEdit: (next) => props.edit(AUTO_COMPACT_FIELD, next ? 'true' : 'false'),
-              onReset: () => props.resetField(AUTO_COMPACT_FIELD)
-            }),
-            jsx(TimeoutConfiguration, {
-              t,
-              state,
-              edit: props.edit,
-              resetField: props.resetField
-            })
-          ]
+          children: jsx(AutoCompactToggleRow, {
+            id: 'plugin-config-session-enhance-autocompact',
+            t,
+            label: t('settings.autoCompact'),
+            hint: t('settings.autoCompactHint'),
+            checked: state.autoCompact.text !== 'false',
+            overridden: state.autoCompact.overridden,
+            disabled: !state.writable,
+            onEdit: (next) => props.edit(AUTO_COMPACT_FIELD, next ? 'true' : 'false'),
+            onReset: () => props.resetField(AUTO_COMPACT_FIELD)
+          })
         })
       });
     }
@@ -3232,10 +3234,79 @@ window.__ModuleLoader__.load({
        * @param {any} scope - 该设置命名空间已绑定的设置作用域。
        */
       constructor(scope) {
+        this.form = new P.SettingsFormModel(scope, [settingsBooleanField(AUTO_COMPACT_FIELD)]);
+        this.store = this.form.bind(() => this.projection());
+      }
+
+      /**
+       * 用表单当前读取结果构建页面快照。
+       *
+       * @returns {object} 快照。
+       */
+      projection() {
+        return {
+          ...this.form.shell(),
+          autoCompact: this.form.field(AUTO_COMPACT_FIELD)
+        };
+      }
+
+      /**
+       * 构建槽位注册注入的「面孔」。
+       *
+       * @returns {object} hooks 与表单动作。
+       */
+      inject() {
+        return { hooks: { autoCompactCard: this.store }, ...this.form.actions() };
+      }
+
+      /** 释放表单订阅。 */
+      dispose() {
+        this.form.dispose();
+      }
+    }
+
+    /**
+     * 「超时配置」独立组件行的配置卡片：`summary` 一句话，`page` 渲染两道超时字段。
+     *
+     * 挂在 `plugins.row.config`（key = `<包名>#<行 id>`），行停用/未挂载时由
+     * `configForms.whileServed` 自动撤下。字段按秒编辑、按毫秒保存（0–600，0 = 关闭）。
+     *
+     * @param {any} props - 槽位注入的 props。
+     * @returns {any} 元素。
+     */
+    function TimeoutSettingsCard(props) {
+      const { t } = props;
+      const state = props.useTimeoutSettingsCard((snapshot) => snapshot);
+      if (props.view === 'summary') return t('settings.timeoutsSummary');
+      return jsx(P.SettingsForm, {
+        labels: {
+          unavailable: t('settings.unavailable'),
+          readOnly: t('settings.readOnly'),
+          saveFailed: t('settings.saveFailed'),
+          save: t('settings.save'),
+          saving: t('settings.saving')
+        },
+        state,
+        onSave: props.save,
+        onDiscard: props.discard,
+        children: jsx(TimeoutConfiguration, {
+          t,
+          state,
+          edit: props.edit,
+          resetField: props.resetField
+        })
+      });
+    }
+
+    /** 「超时配置」组件行的表单控制器（SettingsFormModel + 快照 store）。 */
+    class TimeoutSettingsCardController {
+      /**
+       * @param {any} scope - 超时配置组件命名空间的设置作用域。
+       */
+      constructor(scope) {
         this.form = new P.SettingsFormModel(scope, [
-          settingsBooleanField(AUTO_COMPACT_FIELD),
-          settingsTimeoutField(STREAM_FIRST_BYTE_FIELD, 1, 120, false),
-          settingsTimeoutField(STREAM_IDLE_FIELD, 60, 600, true)
+          settingsTimeoutField(STREAM_FIRST_BYTE_FIELD, 0, 600, true),
+          settingsTimeoutField(STREAM_IDLE_FIELD, 0, 600, true)
         ]);
         this.store = this.form.bind(() => this.projection());
       }
@@ -3248,7 +3319,6 @@ window.__ModuleLoader__.load({
       projection() {
         return {
           ...this.form.shell(),
-          autoCompact: this.form.field(AUTO_COMPACT_FIELD),
           firstByteTimeout: this.form.field(STREAM_FIRST_BYTE_FIELD),
           idleTimeout: this.form.field(STREAM_IDLE_FIELD)
         };
@@ -3260,7 +3330,7 @@ window.__ModuleLoader__.load({
        * @returns {object} hooks 与表单动作。
        */
       inject() {
-        return { hooks: { autoCompactCard: this.store }, ...this.form.actions() };
+        return { hooks: { timeoutSettingsCard: this.store }, ...this.form.actions() };
       }
 
       /** 释放表单订阅。 */
@@ -4484,6 +4554,28 @@ window.__ModuleLoader__.load({
               ),
             'dsh-session-enhance: settings page'
           );
+
+          // 独立「超时配置」组件行的配置卡片：`plugins.row.config` 按 `<包名>#<行 id>`
+          // 注册；设置服务停用该行后命名空间不再被服务，`whileServed` 会撤下卡片。
+          const timeoutCard = new TimeoutSettingsCardController(configForms.get(TIMEOUT_SETTINGS_NS));
+          ctx.effect(() => () => timeoutCard.dispose(), 'dsh-session-enhance: timeout settings form subscription');
+          ctx.effect(
+            () =>
+              configForms.whileServed([TIMEOUT_SETTINGS_NS], () =>
+                ctx.slots.inject('plugins.row.config', () =>
+                  ctx.slots.register(
+                    {
+                      name: 'plugins.row.config',
+                      key: TIMEOUT_ROW_CONFIG_KEY,
+                      locale: NS,
+                      inject: () => timeoutCard.inject()
+                    },
+                    TimeoutSettingsCard
+                  )
+                )
+              ),
+            'dsh-session-enhance: timeout settings page'
+          );
         } catch (error) {
           // 设置服务不可用时静默降级：按钮与压缩仍然可用。
           void error;
@@ -4515,6 +4607,7 @@ window.__ModuleLoader__.load({
     exports.settingsBooleanField = settingsBooleanField;
     // 1.44.0：设置页「超时配置」区块（毫秒存储 / 秒显示）——离线冒烟用它断言字段换算与范围校验。
     exports.TimeoutConfiguration = TimeoutConfiguration;
+    exports.TimeoutSettingsCard = TimeoutSettingsCard;
     exports.settingsTimeoutField = settingsTimeoutField;
     // 侧边提问组件的纯函数与组件（离线冒烟用；不影响运行时）。
     exports.createSideAskStore = createSideAskStore;

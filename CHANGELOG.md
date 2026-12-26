@@ -3,6 +3,18 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.4.0 — 2026-12-27
+
+### 新组件「超时配置」：从主行拆出模型请求两道流式超时并调整范围与默认值
+
+- **独立组件**：新增第 8 个 Loader 行 `dsh-session-enhance-timeout`（specifier `dsh-session-enhance/timeout`，目录 `timeout/`、`timeout/locale/{en,zh}.json`、`package.json` 的 `exports` / `files` 同步声明，无模型工具）。主行不再安装超时闸、不再声明默认超时字段，主设置卡片移除「超时配置」区块；新组件行的设置入口由浏览器半注册到 `plugins.row.config`（key `dsh-session-enhance#dsh-session-enhance-timeout`），停用该行即撤下且不再安装两道闸，`context/diag.llmTimeouts` 省略。
+- **范围与默认值**：两道闸范围统一改为 0-600 秒（`0` 关闭该道闸），默认首字节 **120 秒**（`streamFirstByteTimeoutMs: 120000`）、静默 **180 秒**（`streamIdleTimeoutMs: 180000`）。归一函数与 `installLlmTimeouts` 对首字节 `0` 不再回退默认；设置页仍按秒显示、按毫秒保存，两项校验均为 0-600 的整数秒。
+- **旧配置兼容**：主行保留废弃字段 `streamFirstByteTimeoutMs` / `streamIdleTimeoutMs`（无默认值，不进入自绘设置页），通过 `registerLegacyTimeoutConfig` 兼容桥传给超时组件：组件行未显式配置对应字段时回退旧值，组件行显式配置优先；主行首次发现旧值告警一次提示迁移到组件行。
+- **诊断与延迟注入**：超时诊断读取器改由超时组件通过 `registerLlmTimeoutDiagnostics` 注册，主组件 `context/diag` 通过 `readActiveLlmTimeoutDiagnostics` 读取；组件停用后字段省略。`lib/llm/timeouts.mjs` 的 `installLlmTimeouts` 仍保留 adapter / event / none 三态与 Cordis Proxy 去重、HMR 自愈。真实 Loader 里 `llm` 服务可能晚于独立组件行提供，因此超时组件在 `apply` 中用 `ctx.inject(['llm'])` 等 `llm` 就绪后再安装（早期一次性 `ctx.get('llm')` 会永久停在 `mode='none'`）；服务就绪后诊断模式与释放逻辑同步更新。
+- **清单与文档**：`cordis.patch.yml` 插入第 8 行；包根 `locale`、`package.json` description/meta/keywords、README 改为八个组件并更新「超时配置」章节、停用行为、配置表与仓库结构；构建戳 `2026-12-27.1`。
+- **测试**：更新 `stream-timeouts`（默认 120/180、范围 0-600、0 关闭、独立组件安装/停用/诊断、旧主行回退与显式优先、兼容桥告警一次、`llm` 延迟注入、主卡片不再含超时区块、独立行配置卡片）、`components`（8 行 ↔ 入口/locale/exports/files）、`entries`（8 入口 + 超时行）与 `docs-contract`（八组件表、主行 3 字段 + 超时行 2 字段默认值）用例。全量 `node --test "test/**/*.test.mjs"` **649/649 通过**；`check-plugin-locale` / `check-tool-names` / `check-client-bundle` / `check-plugin-lint` 全绿。
+- **真实 Loader 回归（web 沙箱，已销毁）**：`devkit_sandbox_compose` 显示 8 行（含 `dsh-session-enhance-timeout`）；安装后插件页「包含的组件」8 行均为「运行中」，超时配置行出现「配置」入口，打开后首字节/静默字段显示 `120` / `180` 秒与 0-600 说明；输入 `601` 时字段标红、保存按钮禁用并显示「请输入 0-600 的整数（秒）」；保存 `250` / `0` 后 profile patch 写入 `streamFirstByteTimeoutMs: 250000` / `streamIdleTimeoutMs: 0`，同进程 `context/diag.llmTimeouts` 立即变为 `mode: "adapter"`、`firstByteMs: 250000`、`idleMs: 0`（无需重启）。旧主行配置 `60000` / `90000` 且组件行未显式配置时，重启后诊断回退为 `mode: "adapter"`、`firstByteMs: 60000`、`idleMs: 90000`；组件行显式保存后以组件值为准（`250000` / `0`）。通过 UI 停用 `dsh-session-enhance-timeout` 后「配置」按钮消失、`context/diag` 省略 `llmTimeouts` 字段，其它组件（`memoryHygiene` / `cuaAutoApprove`）与主 RPC 正常；重新启用后恢复 `mode: "adapter"` 与 `250000` / `0`，验证了延迟注入的安装/释放链路。
+
 ## 2.3.2 — 2026-12-26
 
 ### 补丁：README 去除过程叙述措辞

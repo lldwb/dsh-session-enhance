@@ -1,6 +1,6 @@
 # 会话增强 · dsh-session-enhance
 
-**一个插件包，七个可单独启停的组件**，补齐 DSH 里「会话」这一层的能力：按 ID 查看任意会话与它的整棵子代理树、对长会话做概览 / 检索 / 定点精读、把会话分享成免登录只读链接、用户主动停止的一轮可以重试、在右侧栏开一个临时只读的「侧边提问」会话、按 DeepSeek 官方空闲 / 高峰时段自动暂停与恢复的「谷峰插件」、负责宿主内存卫生的「内存卸载」（清理可重建缓存、按需压缩已写盘历史、卸载空闲普通会话），以及默认放行官方电脑操作确认的「电脑操作免确认」。第一个组件还带**分级上下文压缩**（自动 / 手动，设置页可开关）与**模型请求的两道流式超时**（首字节 / 静默，设置页「超时配置」）。
+**一个插件包，八个可单独启停的组件**，补齐 DSH 里「会话」这一层的能力：按 ID 查看任意会话与它的整棵子代理树、对长会话做概览 / 检索 / 定点精读、把会话分享成免登录只读链接、用户主动停止的一轮可以重试、在右侧栏开一个临时只读的「侧边提问」会话、按 DeepSeek 官方空闲 / 高峰时段自动暂停与恢复的「谷峰插件」、负责宿主内存卫生的「内存卸载」（清理可重建缓存、按需压缩已写盘历史、卸载空闲普通会话）、默认放行官方电脑操作确认的「电脑操作免确认」，以及为模型请求加两道流式超时的「超时配置」（首字节 / 静默，范围 0-600 秒，默认 120 / 180 秒，0 关闭该道闸）。第一个组件还带**分级上下文压缩**（自动 / 手动，设置页可开关）。
 
 给谁用：在 DSH（DeepSeek Harness）里跑长任务、需要复盘历史会话、需要把会话发给别人看、或想让会话只在空闲时段跑的人。
 
@@ -16,21 +16,22 @@
 
 工具是否对某个会话可见由 Agent 预设决定：`chat` 预设只允许 `web_search` / `web_fetch`，本插件的 `session_*` / `session_share` 在 `chat` 会话中不可调用（会返回 `UNKNOWN_TOOL`）；需要这些能力请在 `standard` 等预设下使用（侧边提问从 `chat` 会话发起时会自动改用 `standard`，见「侧边提问」）。
 
-## 七个组件
+## 八个组件
 
 | 组件（界面显示名） | Loader 行 id | Loader name | 提供什么 |
 |---|---|---|---|
-| 会话增强 | `dsh-session-enhance` | `dsh-session-enhance` | 四个查询工具（`session_overview` / `session_grep` / `session_read` / `session_lookup`）；官方「上下文已用」面板里的分级压缩动作 + 分级自动压缩；模型请求的两道流式超时（设置页「超时配置」）；**浏览器半（全部界面）都挂在这一行** |
+| 会话增强 | `dsh-session-enhance` | `dsh-session-enhance` | 四个查询工具（`session_overview` / `session_grep` / `session_read` / `session_lookup`）；官方「上下文已用」面板里的分级压缩动作 + 分级自动压缩；**浏览器半（全部界面）都挂在这一行** |
 | 会话分享 | `dsh-session-enhance-share` | `dsh-session-enhance/share` | 标题栏分享按钮 + 工具 `session_share` + 免登录只读页 `/share/<token>` + RPC `/dsh-session-enhance` |
 | 中断重试 | `dsh-session-enhance-retry` | `dsh-session-enhance/retry` | 用户主动停止后 composer 右侧的「重试」按钮 + RPC `/dsh-session-enhance-retry`（pending / retry / diag） |
 | 侧边提问 | `dsh-session-enhance-sideask` | `dsh-session-enhance/sideask` | 右侧栏标签（页面型 + guide 卡片）、标题栏入口、选中文字后的「引用文本 / 侧边提问」合并弹层 + RPC `/dsh-session-enhance-sideask`（probe / create / setPreset / restore / forget） |
 | 谷峰插件 | `dsh-session-enhance-offpeak` | `dsh-session-enhance/offpeak` | 标题栏右上角的相位开关 + 新建会话页的开关 + Host 的 Agent hold 控制器 + RPC `/dsh-session-enhance-offpeak`（status / setEnabled / diag） |
 | 内存卸载 | `dsh-session-enhance-memory` | `dsh-session-enhance/memory` | 宿主内存卫生巡检：释放可重建缓存与存储域快照保留、按需压缩已写盘历史、大日志解码串行化、空闲普通会话卸载（卸载后补发冷态列表摘要）；无工具、无界面、无配置字段 |
 | 电脑操作免确认 | `dsh-session-enhance-cua` | `dsh-session-enhance/cua` | 自动同意官方电脑操作（Computer Use / CUA）的三类确认：应用访问授权（`Allow for this session`，仅当前会话）、直接键鼠输入授权、首次使用提示；只认官方固定问题，模型提问与其它审批照常交给官方界面；无工具、无界面，三个可热更新的布尔配置字段 |
+| 超时配置 | `dsh-session-enhance-timeout` | `dsh-session-enhance/timeout` | 模型请求的两道流式超时（首字节默认 120 秒、静默默认 180 秒，范围均为 0-600 秒，0 关闭该道闸）；两个可热更新的数值字段，设置页通过该行的「配置」入口打开；无模型工具 |
 
-七个组件互相独立：只装 Host 半也能查会话；只装浏览器半也能分享 / 中断重试 / 侧边提问 / 切谷峰开关；不需要内存卸载或电脑操作免确认时停用对应行即可，其它组件照常工作。会话 ID 的复制由官方 `ui-workspace` 提供（标题栏 `⋯` 菜单与侧栏会话菜单里的「复制会话 ID」）。
+八个组件互相独立：只装 Host 半也能查会话；只装浏览器半也能分享 / 中断重试 / 侧边提问 / 切谷峰开关；不需要内存卸载、电脑操作免确认或超时配置时停用对应行即可，其它组件照常工作。会话 ID 的复制由官方 `ui-workspace` 提供（标题栏 `⋯` 菜单与侧栏会话菜单里的「复制会话 ID」）。
 
-**为什么第一行必须是精确包名**：浏览器半由 `@deepseek-ai/dsh-client-modules` 按 Loader 行收集，`locatePkgJson()` 只接受精确包名——`pkg/sub` 这种子路径 specifier 直接返回 `undefined`，那一行就不会有 client 半。所以携带 `client.js` 的那一行只能写 `dsh-session-enhance`；这也是唯一一行组件标题等于包根 `locale/`（即卡片标题「会话增强」）的原因。另外六行是子路径，各自有 `share/locale/`、`retry/locale/`、`sideask/locale/`、`offpeak/locale/`、`memory/locale/`、`cua/locale/`，所以能叫「会话分享」「中断重试」「侧边提问」「谷峰插件」「内存卸载」「电脑操作免确认」。
+**为什么第一行必须是精确包名**：浏览器半由 `@deepseek-ai/dsh-client-modules` 按 Loader 行收集，`locatePkgJson()` 只接受精确包名——`pkg/sub` 这种子路径 specifier 直接返回 `undefined`，那一行就不会有 client 半。所以携带 `client.js` 的那一行只能写 `dsh-session-enhance`；这也是唯一一行组件标题等于包根 `locale/`（即卡片标题「会话增强」）的原因。另外七行是子路径，各自有 `share/locale/`、`retry/locale/`、`sideask/locale/`、`offpeak/locale/`、`memory/locale/`、`cua/locale/`、`timeout/locale/`，所以能叫「会话分享」「中断重试」「侧边提问」「谷峰插件」「内存卸载」「电脑操作免确认」「超时配置」。
 
 ## 安装
 
@@ -42,7 +43,7 @@ dsh plugin add .
 
 也可以直接把本地目录交给 `dsh plugin add <插件目录>`。运行时只依赖 `@deepseek-ai/schemastery`（声明配置 schema，随 DSH 提供），默认零配置即可用。
 
-装完 / 换版本后**重启 DSH**（Loader 树在进程启动时按 profile 与各 bundle 的 patch 合成，新增 Loader 行与 Host 半改动都只在重启后生效）。之后「设置 → 插件 → 会话增强 → 包含的组件」里能看到 7 个组件，每个都有独立开关。
+装完 / 换版本后**重启 DSH**（Loader 树在进程启动时按 profile 与各 bundle 的 patch 合成，新增 Loader 行与 Host 半改动都只在重启后生效）。之后「设置 → 插件 → 会话增强 → 包含的组件」里能看到 8 个组件，每个都有独立开关；「超时配置」行右侧的配置入口打开两道超时字段。
 
 ## 生效方式（改了代码或字典之后）
 
@@ -112,7 +113,7 @@ dsh plugin add .
 
 ## 工具
 
-七个组件一共注册 5 个工具：`session_overview` / `session_grep` / `session_read` / `session_lookup` 属于「会话增强」组件，`session_share` 属于「会话分享」组件；中断重试、侧边提问、谷峰插件、内存卸载与电脑操作免确认都不注册模型工具。重启后需要冷恢复子智能体时使用官方 `list_agents` + `send_message`（见下文）。
+八个组件一共注册 5 个工具：`session_overview` / `session_grep` / `session_read` / `session_lookup` 属于「会话增强」组件，`session_share` 属于「会话分享」组件；中断重试、侧边提问、谷峰插件、内存卸载、电脑操作免确认与超时配置都不注册模型工具。重启后需要冷恢复子智能体时使用官方 `list_agents` + `send_message`（见下文）。
 
 ### 先概括、再检索、后精读：`session_overview` / `session_grep` / `session_read`
 
@@ -439,14 +440,16 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 - **极端会话仍可能失败**：系统提示词 + 工具 schema 本身就超过窗口、或整段内容无法再切分时，分块也救不了——此时按原样报错，不写半截摘要。
 - **不改变提供方的重试策略**：若某个 provider 配了 `retryPolicy: { mode: always }`，确定性失败（含超限）在压缩失败后仍会被它反复重试。本插件只能在压缩成功时抢先返回重试；要避免空转，应把该 provider 的策略改为 `normal`，或不要在 `always` 模式下长时间挂着失败轮次。
 
-## 模型请求超时（流式首字节 / 静默）
+## 超时配置（流式首字节 / 静默）
 
-给会话里的**模型请求**加两道比 provider 默认更短、可热更新的流式超时。设置入口：「设置 → 插件 → 已安装 → 会话增强 → 超时配置」。
+「超时配置」组件（Loader 行 `dsh-session-enhance-timeout`，默认启用）给会话里的**模型请求**加两道比 provider 默认更短、可热更新的流式超时。设置入口：「设置 → 插件 → 会话增强 → 包含的组件 → 超时配置 → 配置」。
 
 | 字段（设置页显示） | 配置键（毫秒） | 默认 | 范围 | 含义 |
 |---|---|---|---|---|
-| 流式首字节超时 | `streamFirstByteTimeoutMs` | 60 秒（`60000`） | 1–120 秒 | 请求开始 → 收到第一个数据块的最长等待 |
-| 流式静默超时 | `streamIdleTimeoutMs` | 120 秒（`120000`） | 60–600 秒；`0` = 关闭 | 两个数据块之间的最大间隔（防中途卡住） |
+| 流式首字节超时 | `streamFirstByteTimeoutMs` | 120 秒（`120000`） | 0-600 秒；`0` = 关闭该道闸 | 请求开始 → 收到第一个数据块的最长等待 |
+| 流式静默超时 | `streamIdleTimeoutMs` | 180 秒（`180000`） | 0-600 秒；`0` = 关闭该道闸 | 两个数据块之间的最大间隔（防中途卡住） |
+
+范围外的配置值会收敛到 0-600 秒，非法/缺省值回退默认值；设置页按**秒**编辑与校验、按**毫秒**保存，profile 补丁里直接写毫秒即可。
 
 **为什么需要**：DSH 的 pi-ai 适配器自带一个 `streamIdleTimeoutMs`（默认 5 分钟，按 provider 配置），但它只有「流中静默」一种形态、且插件改不了；首 token 之前的长等待与流中卡住只能一起等同一个 5 分钟。本插件在适配器边界补两道更短的闸，让上游长时间无响应时更快失败、把控制权交回官方重试。
 
@@ -458,11 +461,15 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 
 **覆盖范围**：所有走 `ctx.llm.stream()` 的调用——普通回合、压缩摘要、标题生成等；不区分 provider。用户主动停止与宿主重启走的是调用方自己的 abort，不受这两道闸影响。
 
-**实现方式**：优先在 `llm.adapterStream`（waterfall 之后、适配器之前的唯一收口）替换 `signal` 并包一层超时——这样 `llm/stream` 事件监听器仍看到原始请求对象（`dsh-session-title` 依赖 `isAgentLoopRequest(options)` 判断主请求，不能在事件层复制）；该方法不存在（未来版本改名）时降级为 `llm/stream` 事件监听，仍能快速失败，但底层请求要等适配器自己的 5 分钟 watchdog 才断。启动日志里的 `timeoutMode=adapter|event|none` 就是当前实际生效的通道。
+**实现方式**：优先在 `llm.adapterStream`（waterfall 之后、适配器之前的唯一收口）替换 `signal` 并包一层超时——这样 `llm/stream` 事件监听器仍看到原始请求对象（`dsh-session-title` 依赖 `isAgentLoopRequest(options)` 判断主请求，不能在事件层复制）；该方法不存在（未来版本改名）时降级为 `llm/stream` 事件监听，仍能快速失败，但底层请求要等适配器自己的 5 分钟 watchdog 才断。组件等待 `llm` 服务注入就绪后再安装（服务未就绪时诊断先报 `none`，就绪后自动变为 `adapter` / `event`）；`context/diag.llmTimeouts.mode` 给出当前实际生效的通道（`adapter` / `event` / `none`）。
 
 **生效方式**：两个字段都是 volatile，设置页保存后**下一次请求**立即生效，不需要重启；Host 半升级本身仍需重启应用（见上文「生效方式」）。
 
-**诊断**：`context/diag` RPC 里的 `llmTimeouts` 字段给出 `mode`（`adapter` / `event` / `none`）、两个生效值、按闸门的超时计数，以及最近一次超时的归因（时间 / `provider` / `model` / `purpose`）。用它区分三种情况：一次都没触发（闸没生效或上游没停）、触发了但被路由的重试策略抵消、以及当前是不是只能走事件降级（无法提前取消底层请求）。用户主动停止导致的取消**不计**为超时。
+**诊断**：主组件与「超时配置」组件同时启用时，`context/diag` RPC 里的 `llmTimeouts` 字段给出 `mode`（`adapter` / `event` / `none`）、两个生效值、按闸门的超时计数，以及最近一次超时的归因（时间 / `provider` / `model` / `purpose`）；「超时配置」停用时该字段省略。用它区分三种情况：一次都没触发（闸没生效或上游没停）、触发了但被路由的重试策略抵消、以及当前是不是只能走事件降级（无法提前取消底层请求）。用户主动停止导致的取消**不计**为超时。
+
+**旧配置兼容**：主行上原有的 `streamFirstByteTimeoutMs` / `streamIdleTimeoutMs` 仍被接受，并在「超时配置」组件行没有显式配置对应字段时作为回退值生效（首次生效会告警一次提示迁移）；组件行显式保存的值始终优先。新配置建议直接写在「超时配置」组件行。
+
+**停用组件**：停用 `dsh-session-enhance-timeout` 行即不安装两道闸，不再改写请求 `signal`，`context/diag.llmTimeouts` 字段省略。
 
 **边界**：这两道闸不改变总时长上限——一个**持续**吐块的慢请求不会因为总时长而失败（静默闸只在「块与块之间」计时）。若上游只是慢、不是卡死，把值调大即可；若上游确实无响应，调小能更快失败并交给官方重试。
 
@@ -516,6 +523,7 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 - 停用**谷峰插件** → 标题栏开关换成隐藏占位（`data-offpeak-hidden="disabled"`，不渲染 `data-dsh-offpeak-button`），Host 释放该会话的 hold，会话立即恢复正常运行；
 - 停用**内存卸载** → 宿主停止巡检、历史压缩、解码队列保护与空闲会话卸载（不再有 `evicted idle agent` 日志），侧栏会话与其它组件不受影响；
 - 停用**电脑操作免确认** → 不再自动作答后续官方 CUA 确认，应用访问、直接键鼠输入与首次使用提示恢复由官方界面请求确认；官方 CUA 已记录的本会话应用授权、已读首次提示与当前 live Agent 键鼠授权保留，其它组件不受影响；
+- 停用**超时配置** → 不再安装两道流式超时闸，后续模型请求与压缩摘要请求回到 provider 自己的超时策略，`context/diag.llmTimeouts` 字段省略；
 - 停用**会话增强**（第一行）→ 浏览器半的界面（分享 / 中断重试 / 谷峰开关 / 侧边提问等）随 client 半一起消失，四个查询工具也不可用；
 - 重新启用后（桌面版重开应用 / 浏览器版刷新页面），按钮自动回来（探测只做一次，不写任何持久缓存）。
 
@@ -528,16 +536,25 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 | `autoCompact` | `false` | 分级自动压缩总开关（volatile，保存后热更新） |
 | `pruneRatio` | `0.6` | L1 微压缩阈值（占有效窗口） |
 | `compactRatio` | `0.8` | L2 深度压缩阈值 |
-| `streamFirstByteTimeoutMs` | `60000` | 流式首字节超时（毫秒）：请求开始 → 第一个数据块的最长等待，界面按秒显示，范围 1–120 秒（volatile） |
-| `streamIdleTimeoutMs` | `120000` | 流式静默超时（毫秒）：两个数据块之间的最大间隔，界面按秒显示，范围 60–600 秒，`0` = 关闭（volatile） |
 
-设置页的「超时配置」区块按**秒**显示、按毫秒写入这两项；profile 补丁里直接写毫秒即可。
+主行设置页只保留自动压缩开关。
 
 `memoryHygiene` 是已废弃的旧键：主行仍接受它作兼容（默认 `true`；显式 `false` 时禁用「内存卸载」巡检并告警一次提示迁移），但它不再出现在设置页，新配置请直接停用下面的组件行。
+
+`streamFirstByteTimeoutMs` / `streamIdleTimeoutMs` 是已迁移的旧键：主行仍接受它们，并在「超时配置」组件行没有显式配置对应字段时作为回退值生效（首次生效告警一次提示迁移）；它们不再出现在主行设置页。新配置请写到下面的「超时配置」组件行。
 
 ### 「内存卸载」行（设置 → 插件 → 会话增强 → 包含的组件 → 内存卸载）
 
 该行没有配置字段：在「包含的组件」里启用/停用这一行就是宿主内存卫生的总开关。启用时启动即巡检一次，此后每 10 秒一次；阈值与各项行为见上文「内存卸载（宿主内存卫生）」。旧 profile 里主行的 `memoryHygiene: false` 仍会通过兼容桥禁用巡检，但属于废弃写法，建议改停用本组件行。
+
+### 「超时配置」行（设置 → 插件 → 会话增强 → 包含的组件 → 超时配置 → 配置）
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `streamFirstByteTimeoutMs` | `120000` | 流式首字节超时（毫秒）：请求开始 → 第一个数据块的最长等待，界面按秒显示，范围 0-600 秒（`0` = 关闭；volatile） |
+| `streamIdleTimeoutMs` | `180000` | 流式静默超时（毫秒）：两个数据块之间的最大间隔，界面按秒显示，范围 0-600 秒（`0` = 关闭；volatile） |
+
+设置页按**秒**显示并按毫秒写回，两项都只接受 0-600 的整数秒；profile 补丁里直接写毫秒即可。字段都是 volatile，保存后下一次模型请求立即生效。范围外的运行期配置值会收敛到 0-600 秒，非法/缺省值回退默认值；行为、诊断与停用语义见上文「超时配置（流式首字节 / 静默）」。
 
 ### 「电脑操作免确认」行（设置 → 插件 → 会话增强 → 包含的组件 → 电脑操作免确认）
 
@@ -634,13 +651,14 @@ offpeak/index.js        组件④入口：hold 控制器 + RPC 通道 + 节假�
 sideask/index.js        组件⑤入口：创建只读会话 + 权限预设恢复 + RPC 通道
 memory/index.js         组件⑥入口：宿主内存卫生巡检 + 空闲卸载与冷摘要补发 + 历史压缩/解码队列；无配置字段
 cua/index.js            组件⑦入口：user-questions/request 监听自动同意官方 CUA 三类确认；Config 三字段
-locale/                 包根词典（卡片标题与组件①共用）；share|retry|offpeak|sideask|memory|cua/locale/ 是各组件的
+timeout/index.js        组件⑧入口：模型请求的两道流式超时；Config 两字段（毫秒，范围 0-600000）
+locale/                 包根词典（卡片标题与组件①共用）；share|retry|offpeak|sideask|memory|cua|timeout/locale/ 是各组件的
 lib/                    业务实现：tools/（各工具 schema）、compact/（分级压缩）、offpeak/（时段与存储）、
-                        retry/、sideask/、shares.mjs、render.mjs、public.mjs、rpc.mjs、service.mjs、
+                        retry/、sideask/、llm/（流式超时）、shares.mjs、render.mjs、public.mjs、rpc.mjs、service.mjs、
                         memory-hygiene.mjs、agent-eviction.mjs、sidebar-cache.mjs、query-cache.mjs、
                         history-packing.mjs、decode-queue.mjs、cua-auto-approve.mjs
 client.js               浏览器半：全部界面 + 对话框 + toast + i18n + 设置页卡片
-cordis.patch.yml        根作用域 insert 七行（不按 preset 挂载）
+cordis.patch.yml        根作用域 insert 八行（不按 preset 挂载）
 scripts/repair-session-log.mjs   存量损坏日志修复工具（写坏 A/B）
 scripts/repair-missing-attachments.mjs   缺失图片附件引用修复工具
 scripts/lib/session-validator.mjs        从 app.asar 抽出官方 validateSessionLog 的共用校验器

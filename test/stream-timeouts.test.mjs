@@ -16,7 +16,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { Config } from '../index.js';
+import * as timeoutEntry from '../timeout/index.js';
+import * as mainEntry from '../index.js';
 import {
   FIRST_BYTE_TIMEOUT_MS,
   IDLE_TIMEOUT_MS,
@@ -31,6 +32,9 @@ import {
   normalizeFirstByteTimeoutMs,
   normalizeIdleTimeoutMs,
   readTimeoutPlan,
+  readActiveLlmTimeoutDiagnostics,
+  readLegacyTimeoutConfig,
+  registerLegacyTimeoutConfig,
   timeoutFinishChunk,
 } from '../lib/llm/timeouts.mjs';
 
@@ -108,7 +112,8 @@ const tick = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // #region Host 配置
 
-test('Config 声明两道超时：number + volatile + 默认 60s / 120s', () => {
+test('Config 声明两道超时：number + volatile + 默认 120s / 180s，范围均为 0-600s', () => {
+  const { Config } = timeoutEntry;
   for (const [key, expected] of [
     ['streamFirstByteTimeoutMs', FIRST_BYTE_TIMEOUT_MS],
     ['streamIdleTimeoutMs', IDLE_TIMEOUT_MS],
@@ -119,29 +124,35 @@ test('Config 声明两道超时：number + volatile + 默认 60s / 120s', () => 
     assert.equal(field.meta.volatile, true, `${key} 必须 volatile（设置页保存后热更新）`);
     assert.equal(field.meta.default, expected, key);
   }
-  assert.equal(FIRST_BYTE_TIMEOUT_MS, 60_000);
-  assert.equal(IDLE_TIMEOUT_MS, 120_000);
+  assert.equal(FIRST_BYTE_TIMEOUT_MS, 120_000);
+  assert.equal(IDLE_TIMEOUT_MS, 180_000);
+  assert.equal(FIRST_BYTE_MIN_MS, 0);
+  assert.equal(FIRST_BYTE_MAX_MS, 600_000);
+  assert.equal(IDLE_MIN_MS, 0);
+  assert.equal(IDLE_MAX_MS, 600_000);
 
   const parsed = new Config({});
-  assert.equal(parsed.streamFirstByteTimeoutMs.get(), 60_000);
-  assert.equal(parsed.streamIdleTimeoutMs.get(), 120_000);
+  assert.equal(parsed.streamFirstByteTimeoutMs.get(), 120_000);
+  assert.equal(parsed.streamIdleTimeoutMs.get(), 180_000);
 });
 
-test('超时归一：缺省回默认、越界收敛、静默 0 = 关闭', () => {
+test('超时归一：缺省回默认、越界收敛、0 = 关闭该道闸（两项一致）', () => {
   assert.equal(normalizeFirstByteTimeoutMs(undefined), FIRST_BYTE_TIMEOUT_MS);
   assert.equal(normalizeFirstByteTimeoutMs(Number.NaN), FIRST_BYTE_TIMEOUT_MS);
   assert.equal(normalizeFirstByteTimeoutMs('abc'), FIRST_BYTE_TIMEOUT_MS);
-  assert.equal(normalizeFirstByteTimeoutMs(0), FIRST_BYTE_MIN_MS, '0 收敛到下限 1s');
-  assert.equal(normalizeFirstByteTimeoutMs(999), FIRST_BYTE_MIN_MS);
+  assert.equal(normalizeFirstByteTimeoutMs(0), 0, '0 是合法的「关闭」');
+  assert.equal(normalizeFirstByteTimeoutMs(-999), 0, '负数收敛到下限 0');
   assert.equal(normalizeFirstByteTimeoutMs(90_000), 90_000);
-  assert.equal(normalizeFirstByteTimeoutMs(999_999), FIRST_BYTE_MAX_MS);
+  assert.equal(normalizeFirstByteTimeoutMs(600_000), 600_000);
+  assert.equal(normalizeFirstByteTimeoutMs(999_999), 600_000);
   assert.equal(normalizeFirstByteTimeoutMs('45000'), 45_000);
 
   assert.equal(normalizeIdleTimeoutMs(undefined), IDLE_TIMEOUT_MS);
   assert.equal(normalizeIdleTimeoutMs(0), 0, '0 是合法的「关闭」');
-  assert.equal(normalizeIdleTimeoutMs(1), IDLE_MIN_MS);
-  assert.equal(normalizeIdleTimeoutMs(59_999), IDLE_MIN_MS);
+  assert.equal(normalizeIdleTimeoutMs(1), 1);
+  assert.equal(normalizeIdleTimeoutMs(-1), 0);
   assert.equal(normalizeIdleTimeoutMs(180_000), 180_000);
+  assert.equal(normalizeIdleTimeoutMs(600_000), 600_000);
   assert.equal(normalizeIdleTimeoutMs(10_000_000), IDLE_MAX_MS);
 });
 
@@ -242,6 +253,17 @@ test('静默 0 = 关闭该道闸（慢流仍能跑完）', async () => {
   assert.equal(chunks[1].text, 'b');
 });
 
+test('首字节 0 = 关闭该道闸（等待首个 chunk 不计时，后续静默仍生效）', async () => {
+  const { stream } = scriptedStream([
+    { delayMs: 30 },
+    { type: 'text-delta', index: 0, text: 'first' },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]);
+  const chunks = await collect(enforceStreamTimeouts(stream, { firstByteMs: 0, idleMs: 200 }));
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0].text, 'first');
+});
+
 test('下游报错原样抛出（超时包装不吞错）', async () => {
   const { stream } = scriptedStream([{ error: new Error('boom') }]);
   await assert.rejects(
@@ -304,6 +326,7 @@ function fakeLlm(behaviour) {
 function fakeCtx(llm) {
   const listeners = [];
   const removed = [];
+  const effects = [];
   return {
     get(key) {
       return key === 'llm' ? llm : undefined;
@@ -314,9 +337,11 @@ function fakeCtx(llm) {
     },
     effect(fn) {
       const dispose = fn();
+      if (typeof dispose === 'function') effects.push(dispose);
       return typeof dispose === 'function' ? dispose : () => {};
     },
     collected: { listeners, removed },
+    effects,
   };
 }
 
@@ -398,6 +423,154 @@ test('llm 服务缺失时安静降级（mode = none）', () => {
   const installed = installLlmTimeouts(fakeCtx(undefined), { readPlan: () => ({}) });
   assert.equal(installed.mode, 'none');
   installed.restore();
+});
+
+test('planOf 接受首字节 0（不会误回默认 120s）', async () => {
+  const { llm, seen } = fakeLlm(async function* () {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    yield { type: 'text-delta', index: 0, text: 'late-first' };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  });
+  installLlmTimeouts(fakeCtx(llm), { readPlan: () => ({ firstByteMs: 0, idleMs: 200 }) });
+  const chunks = await collect(llm.stream({ provider: 'p', model: 'm', messages: [] }));
+  assert.equal(chunks[0].type, 'text-delta');
+  assert.equal(seen.length, 1);
+});
+
+test('超时配置组件独立安装：默认 120s / 180s、诊断注册，停用后清理并还原 llm', () => {
+  const { llm } = fakeLlm();
+  const ctx = fakeCtx(llm);
+  const original = llm.adapterStream;
+  ctx.fiber = { rawConfig: {} };
+  timeoutEntry.apply(ctx, new timeoutEntry.Config({}));
+
+  assert.notEqual(llm.adapterStream, original, '组件启用时应包装 adapterStream');
+  const snapshot = readActiveLlmTimeoutDiagnostics();
+  assert.equal(snapshot.mode, 'adapter');
+  assert.equal(snapshot.firstByteMs, 120_000);
+  assert.equal(snapshot.idleMs, 180_000);
+
+  for (const dispose of [...ctx.effects].reverse()) {
+    try { dispose(); } catch { /* 清理阶段忽略 */ }
+  }
+  assert.equal(readActiveLlmTimeoutDiagnostics(), undefined, '停用后诊断字段应省略');
+  assert.equal(llm.adapterStream, original, '停用后应还原原方法');
+  assert.equal(readLegacyTimeoutConfig().firstByteMs, undefined);
+});
+
+test('旧主行超时配置兼容：组件行未显式配置时回退旧值，显式配置优先', () => {
+  const unregister = registerLegacyTimeoutConfig(() => ({ firstByteMs: 30_000, idleMs: 45_000 }));
+  try {
+    // 组件行未显式写：回退旧主行值。
+    const { llm: inheritedLlm } = fakeLlm();
+    const inheritedCtx = fakeCtx(inheritedLlm);
+    inheritedCtx.fiber = { config: undefined };
+    timeoutEntry.apply(inheritedCtx, new timeoutEntry.Config({}));
+    let snapshot = readActiveLlmTimeoutDiagnostics();
+    assert.equal(snapshot.firstByteMs, 30_000);
+    assert.equal(snapshot.idleMs, 45_000);
+    for (const dispose of [...inheritedCtx.effects].reverse()) {
+      try { dispose(); } catch { /* 清理阶段忽略 */ }
+    }
+
+    // 组件行显式写首字节：首字节用组件值，静默仍回退旧值。
+    const { llm: explicitLlm } = fakeLlm();
+    const explicitCtx = fakeCtx(explicitLlm);
+    explicitCtx.fiber = { config: { streamFirstByteTimeoutMs: 240_000 } };
+    timeoutEntry.apply(explicitCtx, new timeoutEntry.Config({ streamFirstByteTimeoutMs: 240_000 }));
+    snapshot = readActiveLlmTimeoutDiagnostics();
+    assert.equal(snapshot.firstByteMs, 240_000);
+    assert.equal(snapshot.idleMs, 45_000);
+    for (const dispose of [...explicitCtx.effects].reverse()) {
+      try { dispose(); } catch { /* 清理阶段忽略 */ }
+    }
+  } finally {
+    unregister();
+  }
+  assert.equal(readLegacyTimeoutConfig().firstByteMs, undefined);
+});
+
+test('llm 服务晚于组件行提供：经 ctx.inject(["llm"]) 延迟安装，诊断 mode 随之变为 adapter', () => {
+  const { llm } = fakeLlm();
+  const original = llm.adapterStream;
+  const injections = [];
+  const disposers = [];
+  const ctx = {
+    get: () => undefined,
+    on: () => () => {},
+    effect: (fn) => {
+      const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
+    inject: (deps, callback) => {
+      injections.push({ deps, callback });
+      return () => {};
+    },
+    fiber: { config: undefined },
+    logger: { info() {}, debug() {}, warn() {} },
+  };
+
+  timeoutEntry.apply(ctx, new timeoutEntry.Config({}));
+  assert.equal(readActiveLlmTimeoutDiagnostics().mode, 'none', 'llm 未出现时诊断先报 none，且不永久判死');
+  assert.equal(llm.adapterStream, original, 'llm 未出现前不改写服务');
+
+  const llmInjection = injections.find((entry) => entry.deps.includes('llm'));
+  assert.ok(llmInjection, '应等待 llm 服务注入');
+  const llmScope = {
+    get: (key) => (key === 'llm' ? llm : undefined),
+    on: () => () => {},
+    effect: (fn) => {
+      const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
+    logger: ctx.logger,
+  };
+  llmInjection.callback(llmScope);
+
+  assert.equal(readActiveLlmTimeoutDiagnostics().mode, 'adapter');
+  assert.notEqual(llm.adapterStream, original, 'llm 就绪后应包装 adapterStream');
+
+  for (const dispose of [...disposers].reverse()) {
+    try { dispose(); } catch { /* 清理阶段忽略 */ }
+  }
+  assert.equal(readActiveLlmTimeoutDiagnostics(), undefined);
+  assert.equal(llm.adapterStream, original);
+});
+
+test('主行保留旧超时键兼容桥：注册旧值、只告警一次、卸载清空', () => {
+  const warnings = [];
+  const disposers = [];
+  const ctx = {
+    tools: { register: () => () => {} },
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') {
+        disposers.push(dispose);
+        return dispose;
+      }
+      return () => {};
+    },
+    inject: () => () => {},
+    get: () => undefined,
+    on: () => () => {},
+    logger: { info() {}, debug() {}, warn: (message) => warnings.push(String(message)) },
+  };
+  mainEntry.apply(ctx, new mainEntry.Config({
+    streamFirstByteTimeoutMs: 60_000,
+    streamIdleTimeoutMs: 90_000,
+  }));
+  assert.deepEqual(readLegacyTimeoutConfig(), { firstByteMs: 60_000, idleMs: 90_000 });
+  assert.equal(readActiveLlmTimeoutDiagnostics(), undefined, '主行本身不再安装超时闸');
+  assert.equal(warnings.filter((line) => line.includes('dsh-session-enhance-timeout')).length, 1);
+  // 重复读取不再重复告警。
+  assert.deepEqual(readLegacyTimeoutConfig(), { firstByteMs: 60_000, idleMs: 90_000 });
+  assert.equal(warnings.filter((line) => line.includes('dsh-session-enhance-timeout')).length, 1);
+  for (const dispose of disposers.reverse()) {
+    try { dispose(); } catch { /* 清理阶段忽略 */ }
+  }
+  assert.deepEqual(readLegacyTimeoutConfig(), {}, '卸载后兼容桥应清空');
 });
 
 test('超时诊断：计数 + 最近一次归因（provider / model / purpose）', async () => {
@@ -531,30 +704,32 @@ function loadClientBundle() {
 test('client bundle：超时字段「毫秒存储 / 秒显示」+ 范围校验', async () => {
   const bundle = await loadClientBundle();
 
-  const firstByte = bundle.settingsTimeoutField('streamFirstByteTimeoutMs', 1, 120, false);
-  assert.equal(firstByte.format(60_000), '60');
-  assert.equal(firstByte.format(1_000), '1');
+  const firstByte = bundle.settingsTimeoutField('streamFirstByteTimeoutMs', 0, 600, true);
+  assert.equal(firstByte.format(120_000), '120');
+  assert.equal(firstByte.format(600_000), '600');
+  assert.equal(firstByte.format(0), '0');
   assert.equal(firstByte.format(undefined), '');
-  assert.deepEqual(firstByte.parse('60'), { kind: 'set', value: 60_000 });
   assert.deepEqual(firstByte.parse('120'), { kind: 'set', value: 120_000 });
-  assert.equal(firstByte.parse('0'), undefined, '首字节不允许关闭');
-  assert.equal(firstByte.parse('121'), undefined);
+  assert.deepEqual(firstByte.parse('0'), { kind: 'set', value: 0 }, '0 = 关闭');
+  assert.deepEqual(firstByte.parse('600'), { kind: 'set', value: 600_000 });
+  assert.equal(firstByte.parse('601'), undefined);
+  assert.equal(firstByte.parse('-1'), undefined);
   assert.equal(firstByte.parse('1.5'), undefined);
   assert.equal(firstByte.parse(''), undefined);
   assert.equal(firstByte.parse('abc'), undefined);
 
-  const idle = bundle.settingsTimeoutField('streamIdleTimeoutMs', 60, 600, true);
-  assert.equal(idle.format(120_000), '120');
+  const idle = bundle.settingsTimeoutField('streamIdleTimeoutMs', 0, 600, true);
+  assert.equal(idle.format(180_000), '180');
   assert.equal(idle.format(0), '0');
   assert.deepEqual(idle.parse('0'), { kind: 'set', value: 0 }, '0 = 关闭');
-  assert.deepEqual(idle.parse('120'), { kind: 'set', value: 120_000 });
+  assert.deepEqual(idle.parse('180'), { kind: 'set', value: 180_000 });
   assert.deepEqual(idle.parse('600'), { kind: 'set', value: 600_000 });
-  assert.equal(idle.parse('59'), undefined);
+  assert.equal(idle.parse('-1'), undefined);
   assert.equal(idle.parse('601'), undefined);
   assert.equal(idle.parse('abc'), undefined);
 });
 
-test('设置卡片渲染出「超时配置」区块与两个数值字段', async () => {
+test('主设置卡片只保留自动压缩开关，不再渲染超时配置区块', async () => {
   const bundle = await loadClientBundle();
   const state = {
     available: true,
@@ -564,10 +739,7 @@ test('设置卡片渲染出「超时配置」区块与两个数值字段', async
     saving: false,
     failed: false,
     autoCompact: { text: 'true', overridden: false, invalid: false },
-    firstByteTimeout: { text: '60', overridden: false, invalid: false },
-    idleTimeout: { text: '120', overridden: false, invalid: false },
   };
-  const edited = [];
   const t = (key) => key;
   const tree = bundle.AutoCompactCard({
     view: 'page',
@@ -575,7 +747,7 @@ test('设置卡片渲染出「超时配置」区块与两个数值字段', async
     useAutoCompactCard: (selector) => selector(state),
     save: () => {},
     discard: () => {},
-    edit: (field, text) => edited.push([field, text]),
+    edit: () => {},
     resetField: () => {},
   });
 
@@ -593,7 +765,6 @@ test('设置卡片渲染出「超时配置」区块与两个数值字段', async
   };
   walk(tree);
 
-  // 卡片接线：既有自动压缩开关，又把「超时配置」组件接进 children。
   assert.ok(
     nodes.some((node) => node.props?.label === 'settings.autoCompact'),
     '自动压缩开关必须仍在',
@@ -604,12 +775,55 @@ test('设置卡片渲染出「超时配置」区块与两个数值字段', async
     false,
     '主组件的设置卡片不应再出现宿主内存卫生开关（已拆到独立组件行）',
   );
+  assert.equal(
+    nodes.some((node) => node.type === bundle.TimeoutConfiguration),
+    false,
+    '超时配置已拆成独立组件，主卡片不应再渲染该区块',
+  );
+});
+
+test('「超时配置」独立行配置卡片显示两个数值字段，写回对应字段与默认秒数', async () => {
+  const bundle = await loadClientBundle();
+  const state = {
+    available: true,
+    writable: true,
+    dirty: false,
+    invalid: false,
+    saving: false,
+    failed: false,
+    firstByteTimeout: { text: '120', overridden: false, invalid: false },
+    idleTimeout: { text: '180', overridden: false, invalid: false },
+  };
+  const edited = [];
+  const t = (key) => key;
+  const tree = bundle.TimeoutSettingsCard({
+    view: 'page',
+    t,
+    useTimeoutSettingsCard: (selector) => selector(state),
+    save: () => {},
+    discard: () => {},
+    edit: (field, text) => edited.push([field, text]),
+    resetField: () => {},
+  });
+
+  const nodes = [];
+  const walk = (node) => {
+    if (node === null || node === undefined) return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    if (typeof node !== 'object') return;
+    nodes.push(node);
+    walk(node.props?.children);
+  };
+  walk(tree);
+
   assert.ok(
     nodes.some((node) => node.type === bundle.TimeoutConfiguration),
-    '设置卡片必须接上 TimeoutConfiguration 区块',
+    '独立行配置卡片必须接上 TimeoutConfiguration 区块',
   );
 
-  // 区块本身：标题 + 两个数值字段 + 点击时写回的字段名 / 秒→毫秒换算。
   const section = bundle.TimeoutConfiguration({
     t,
     state,
@@ -640,23 +854,40 @@ test('设置卡片渲染出「超时配置」区块与两个数值字段', async
 
   const firstByteField = sectionNodes.find((node) => node.props?.id === 'plugin-config-session-enhance-stream-first-byte');
   assert.ok(firstByteField);
-  firstByteField.props.onEdit('90');
-  assert.deepEqual(edited.at(-1), ['streamFirstByteTimeoutMs', '90']);
+  assert.equal(firstByteField.props.text, '120');
+  firstByteField.props.onEdit('600');
+  assert.deepEqual(edited.at(-1), ['streamFirstByteTimeoutMs', '600']);
 
   const idleField = sectionNodes.find((node) => node.props?.id === 'plugin-config-session-enhance-stream-idle');
   assert.ok(idleField);
+  assert.equal(idleField.props.text, '180');
   idleField.props.onEdit('0');
   assert.deepEqual(edited.at(-1), ['streamIdleTimeoutMs', '0']);
+
+  assert.equal(
+    bundle.TimeoutSettingsCard({
+      view: 'summary',
+      t,
+      useTimeoutSettingsCard: (selector) => selector(state),
+    }),
+    'settings.timeoutsSummary',
+  );
 });
 
-test('静态门禁：配置字段 / 中文文案与「只做两道流式超时」的定稿一致', () => {
+test('静态门禁：超时字段文案、范围 0-600、默认 120/180 与独立组件行配置入口', () => {
   const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
   assert.match(source, /streamFirstByteTimeoutMs/);
   assert.match(source, /streamIdleTimeoutMs/);
+  assert.match(source, /dsh-session-enhance-timeout/);
+  assert.match(source, /plugins\.row\.config/);
+  assert.match(source, /TimeoutSettingsCardController/);
   assert.match(source, /settings\.timeoutsTitle/);
   assert.match(source, /超时配置/);
-  assert.match(source, /等待首个数据块的最大时间，范围 1-120 秒，默认 60 秒/);
-  assert.match(source, /数据块之间的最大间隔，范围 60-600 秒，填 0 禁用（防止中途卡住）/);
+  assert.match(source, /等待首个数据块的最大时间，范围 0-600 秒，默认 120 秒，填 0 禁用/);
+  assert.match(source, /数据块之间的最大间隔，范围 0-600 秒，默认 180 秒，填 0 禁用（防止中途卡住）/);
+  assert.match(source, /请输入 0-600 的整数（秒）/);
+  assert.match(source, /settingsTimeoutField\(STREAM_FIRST_BYTE_FIELD, 0, 600, true\)/);
+  assert.match(source, /settingsTimeoutField\(STREAM_IDLE_FIELD, 0, 600, true\)/);
   assert.equal(source.includes('plugin-config-session-enhance-memory-hygiene'), false);
   assert.equal(source.includes('MEMORY_HYGIENE_FIELD'), false);
   assert.equal(source.includes("'settings.memoryHygiene'"), false);

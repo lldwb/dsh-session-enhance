@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Stream Timeouts",
+    "description": "Adds two streaming timeouts to model requests in sessions: a first-byte timeout (waiting for the first data block) and an idle timeout (maximum gap between data blocks). Both are configured in seconds over 0-600, with 0 disabling that gate; defaults are 120 seconds for first byte and 180 seconds for idle. A timeout aborts only the current request and returns a TIMEOUT failure; retries remain governed by the official llm-retry policy, and a user stop is not counted as a timeout. Disabling this component removes both gates."
+  }
+}

@@ -19,6 +19,7 @@ import test from 'node:test';
 import * as mainEntry from '../index.js';
 import * as cuaEntry from '../cua/index.js';
 import * as offpeakEntry from '../offpeak/index.js';
+import * as timeoutEntry from '../timeout/index.js';
 import * as probeEntry from '../scripts/cua-approve-probe/index.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -49,7 +50,7 @@ function blockAfter(marker) {
 
 /** 解析 README 组件表：`| 显示名 | \`id\` | \`name\` | ... |`。 */
 function readComponentTable() {
-  const block = blockAfter('## 七个组件');
+  const block = blockAfter('## 八个组件');
   const rows = [];
   for (const line of block.split('\n')) {
     if (!line.startsWith('|')) continue;
@@ -109,7 +110,7 @@ test('README 的组件数量措辞与当前组件数一致，不残留旧数量'
   assert.ok(readme.includes(`## ${cn}个组件`), `README 应写「## ${cn}个组件」`);
   assert.ok(readme.includes(`能看到 ${count} 个组件`), `README 应写能看到 ${count} 个组件`);
   assert.ok(readme.includes(`${cn}个组件一共注册`), `README 应写「${cn}个组件一共注册」`);
-  for (const stale of ['六个组件', '6 个组件', '六个可单独启停']) {
+  for (const stale of ['六个组件', '6 个组件', '六个可单独启停', '七个组件', '7 个组件', '七个可单独启停']) {
     assert.equal(readme.includes(stale), false, `README 残留旧组件数量措辞：${stale}`);
   }
 });
@@ -117,11 +118,18 @@ test('README 的组件数量措辞与当前组件数一致，不残留旧数量'
 test('README 配置表默认值与 Config schema 一致（主行、电脑操作免确认两处、谷峰）', () => {
   const defaultOf = (entry, key) => String(entry.Config.dict[key]?.meta?.default);
 
-  // 主行：README 只列用户可配的 5 个字段；列表里的每个字段都必须与 schema 默认值一致。
+  // 主行：README 只列用户可配的 3 个字段；列表里的每个字段都必须与 schema 默认值一致。
   const mainTable = readConfigTable('### 「会话增强」行');
-  for (const key of ['autoCompact', 'pruneRatio', 'compactRatio', 'streamFirstByteTimeoutMs', 'streamIdleTimeoutMs']) {
+  for (const key of ['autoCompact', 'pruneRatio', 'compactRatio']) {
     assert.ok(mainTable.has(key), `主行配置表缺 ${key}`);
     assert.equal(mainTable.get(key), defaultOf(mainEntry, key), `主行 README 默认值与 Config 不一致：${key}`);
+  }
+  assert.equal(mainTable.size, 3, '主行配置表不应再列已迁移到独立组件的超时字段');
+
+  const timeoutTable = readConfigTable('### 「超时配置」行');
+  for (const key of ['streamFirstByteTimeoutMs', 'streamIdleTimeoutMs']) {
+    assert.ok(timeoutTable.has(key), `超时配置行配置表缺 ${key}`);
+    assert.equal(timeoutTable.get(key), defaultOf(timeoutEntry, key), `超时配置 README 默认值与 Config 不一致：${key}`);
   }
 
   // 电脑操作免确认：README 出现两处配置表，两处都必须列全 3 个字段且默认值一致。

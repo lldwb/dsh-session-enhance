@@ -59,12 +59,8 @@ import {
   DEFAULT_TOOL_RESULT_CHARS,
 } from './lib/compact/shape.mjs';
 import {
-  createTimeoutDiagnostics,
-  FIRST_BYTE_TIMEOUT_MS,
-  IDLE_TIMEOUT_MS,
-  installLlmTimeouts,
-  normalizeFirstByteTimeoutMs,
-  normalizeIdleTimeoutMs,
+  readActiveLlmTimeoutDiagnostics,
+  registerLegacyTimeoutConfig,
 } from './lib/llm/timeouts.mjs';
 import {
   readActiveMemoryHygieneDiagnostics,
@@ -126,20 +122,12 @@ export const Config = z.object({
   // 显式配 `inherit`（仍然接受上游 400 的风险，见 lib/compact/summary-effort.mjs）。
   // 合法值：inherit / low / medium / high / xhigh / max（minimal 与 off 归一化为 low）。
   summaryReasoningEffort: z.string().default('low').volatile(),
-  // 1.44.0：模型请求的两道流式超时（设置页「超时配置」区块，单位毫秒）。
-  //
-  // 现场（session-3d5ff59d）：sub2api 路由连续 6 次 `pi-ai stream idle timeout after
-  // 300000ms`，每次空等 5 分钟、官方 llm-retry 重试后照旧，累计约 30 分钟。pi-ai 的
-  // 5 分钟 idle 是按 provider 配置的（插件改不了），且只有「流中静默」一种形态；这里
-  // 补两道更短、可热更新的闸：
-  //
-  // - `streamFirstByteTimeoutMs`：请求开始 → 第一个 chunk，默认 60 秒，范围 1–120 秒；
-  // - `streamIdleTimeoutMs`：chunk 之间的最大间隔，默认 120 秒，范围 60–600 秒，0 = 关闭。
-  //
-  // 超时只中止**本次请求**并交回 `TIMEOUT` 失败，是否重试仍由官方 `llm-retry` 按路由的
-  // `retryPolicy` 决定（见 `lib/llm/timeouts.mjs` 的模块注释）。
-  streamFirstByteTimeoutMs: z.number().default(FIRST_BYTE_TIMEOUT_MS).volatile(),
-  streamIdleTimeoutMs: z.number().default(IDLE_TIMEOUT_MS).volatile(),
+  // 2.4.0：模型请求的两道流式超时已拆成独立组件「超时配置」（timeout/index.js，Loader 行
+  // `dsh-session-enhance-timeout`），当前值以组件行为准。这两个旧字段仅为兼容旧 profile
+  // 保留（不进入自绘设置页、不设默认值）：显式写过的值通过 registerLegacyTimeoutConfig
+  // 交给超时组件，在组件行未显式配置对应字段时作为回退生效。
+  streamFirstByteTimeoutMs: z.number().volatile(),
+  streamIdleTimeoutMs: z.number().volatile(),
   // 1.45.0：摘要输入瘦身（`lib/compact/shape.mjs`）。
   //
   // 压缩前把信息密度最低的两类内容降采样：tool result 正文与 tool-call `arguments`
@@ -217,38 +205,29 @@ export function apply(ctx, config) {
     logger: ctx.logger,
     readEffort: () => readOption(config, 'summaryReasoningEffort', 'low'),
   });
-  // 1.44.0：模型请求两道流式超时（首字节 / 静默）。在适配器边界收紧、超时即取消请求；
-  // 官方 llm-retry 仍按路由的 retryPolicy 决定是否重试。装在 compaction driver 之前，
-  // 这样压缩摘要请求同样受约束（摘要调用也走 `ctx.llm.stream()`）。
-  const readTimeoutPlan = () => ({
-    firstByteMs: normalizeFirstByteTimeoutMs(
-      readOption(config, 'streamFirstByteTimeoutMs', FIRST_BYTE_TIMEOUT_MS),
-    ),
-    idleMs: normalizeIdleTimeoutMs(readOption(config, 'streamIdleTimeoutMs', IDLE_TIMEOUT_MS)),
+  // 2.4.0：模型请求两道流式超时已拆到独立组件「超时配置」。主行保留旧字段兼容桥：
+  // 旧 profile 显式写在主行的两个值继续透传给超时组件（组件行显式配置优先）。
+  const legacyTimeouts = () => ({
+    firstByteMs: readOption(config, 'streamFirstByteTimeoutMs', undefined),
+    idleMs: readOption(config, 'streamIdleTimeoutMs', undefined),
   });
-  const timeoutDiagnostics = createTimeoutDiagnostics();
-  const llmTimeouts = installLlmTimeouts(ctx, {
-    logger: ctx.logger,
-    readPlan: readTimeoutPlan,
-    diagnostics: timeoutDiagnostics,
-  });
-  // 降级要显式：装不上 / 只能事件层兜底时必须让人看见，否则用户以为闸在、其实没在
-  // （或无法提前取消底层请求）。启动日志同时带 mode，便于事后对版本。
-  if (llmTimeouts.mode === 'event') {
-    ctx.logger?.warn?.(
-      '[dsh-session-enhance] llm stream timeouts degraded to llm/stream listener (llm.adapterStream missing): fail-fast works, but the underlying request is not cancelled early',
-    );
-  } else if (llmTimeouts.mode === 'none') {
-    ctx.logger?.warn?.(
-      '[dsh-session-enhance] llm stream timeouts are NOT installed (llm service unavailable and llm/stream listener missing): streamFirstByteTimeoutMs / streamIdleTimeoutMs will have no effect',
-    );
-  }
-  /** `context/diag` 读取的超时快照（模式 + 生效值 + 计数/最近一次）。 */
-  const readLlmTimeouts = () => ({
-    mode: llmTimeouts.mode,
-    ...readTimeoutPlan(),
-    ...timeoutDiagnostics.snapshot(),
-  });
+  let warnedLegacyTimeouts = false;
+  const hasLegacyTimeout = (value) => value !== undefined && value !== null;
+  const readLegacyTimeouts = () => {
+    const value = legacyTimeouts();
+    if (!warnedLegacyTimeouts && (hasLegacyTimeout(value.firstByteMs) || hasLegacyTimeout(value.idleMs))) {
+      warnedLegacyTimeouts = true;
+      ctx.logger?.warn?.(
+        '[dsh-session-enhance] 配置键 streamFirstByteTimeoutMs / streamIdleTimeoutMs 已迁移到独立组件「超时配置」（dsh-session-enhance-timeout）；'
+          + '旧主行值仍作为回退生效，建议改到组件行配置',
+      );
+    }
+    return value;
+  };
+  ctx.effect(
+    () => registerLegacyTimeoutConfig(readLegacyTimeouts),
+    'dsh-session-enhance: legacy timeout compatibility',
+  );
   const driver = createCompactionDriver({
     ctx,
     readAutoCompact,
@@ -300,8 +279,8 @@ export function apply(ctx, config) {
     driver,
     // 1.41.4：手动压缩墙钟上限可配置（volatile：设置页/profile patch 改了立即生效）。
     readTimeoutMs: () => readOption(config, 'manualCompactTimeoutMs', MANUAL_COMPACT_TIMEOUT_MS),
-    // 1.44.1：模型请求超时的模式 / 生效值 / 计数（`context/diag` 的 llmTimeouts 字段）。
-    readLlmTimeouts,
+    // 「超时配置」组件挂载时提供诊断；组件停用/未挂载时返回 undefined（字段省略）。
+    readLlmTimeouts: readActiveLlmTimeoutDiagnostics,
     // 内存卸载组件挂载时提供诊断；组件停用/未挂载时返回 undefined（字段省略）。
     readMemoryHygiene: readActiveMemoryHygieneDiagnostics,
     // 电脑操作免确认组件挂载时提供诊断；组件停用/未挂载时返回 undefined（字段省略）。
@@ -319,6 +298,6 @@ export function apply(ctx, config) {
   }
 
   ctx.logger?.info?.(
-    `dsh-session-enhance: ready (4 tools + context rpc + tiered compaction + llm timeouts, build=${BUILD}, timeoutMode=${llmTimeouts.mode})`,
+    `dsh-session-enhance: ready (4 tools + context rpc + tiered compaction, build=${BUILD})`,
   );
 }

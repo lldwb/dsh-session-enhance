@@ -1,5 +1,5 @@
 /**
- * 七个 Loader 行入口的离线冒烟。
+ * 八个 Loader 行入口的离线冒烟。
  *
  * 这一层只检查**形状**：每个入口导出 `name` / `inject` / `apply`，且 `apply` 在 mock
  * ctx 上注册了该组件应有的东西。真实 Loader 能否解析子路径 specifier、界面「包含的
@@ -22,6 +22,7 @@ import * as offpeakEntry from '../offpeak/index.js';
 import * as sideaskEntry from '../sideask/index.js';
 import * as memoryEntry from '../memory/index.js';
 import * as cuaEntry from '../cua/index.js';
+import * as timeoutEntry from '../timeout/index.js';
 
 /**
  * 造一个够用的 mock ctx。
@@ -34,6 +35,7 @@ function mockCtx(services = {}) {
   const effects = [];
   const events = [];
   const injections = [];
+  const disposers = [];
   return {
     tools: {
       register(definition) {
@@ -47,6 +49,7 @@ function mockCtx(services = {}) {
     effect(fn, _label) {
       effects.push(fn);
       const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
       return typeof dispose === 'function' ? dispose : () => {};
     },
     on(event, handler, options) {
@@ -59,11 +62,11 @@ function mockCtx(services = {}) {
     },
     logger: { info() {}, debug() {}, warn() {} },
     // 供断言读取的采集面。
-    collected: { tools, effects, events, injections },
+    collected: { tools, effects, events, injections, disposers },
   };
 }
 
-test('七个入口都导出 name / inject / apply，且 name 与 Loader 行的 specifier 对应', () => {
+test('八个入口都导出 name / inject / apply，且 name 与 Loader 行的 specifier 对应', () => {
   assert.equal(copyEntry.name, 'dsh-session-enhance');
   assert.equal(shareEntry.name, 'dsh-session-enhance/share');
   assert.equal(retryEntry.name, 'dsh-session-enhance/retry');
@@ -71,8 +74,9 @@ test('七个入口都导出 name / inject / apply，且 name 与 Loader 行的 s
   assert.equal(sideaskEntry.name, 'dsh-session-enhance/sideask');
   assert.equal(memoryEntry.name, 'dsh-session-enhance/memory');
   assert.equal(cuaEntry.name, 'dsh-session-enhance/cua');
+  assert.equal(timeoutEntry.name, 'dsh-session-enhance/timeout');
 
-  for (const entry of [copyEntry, shareEntry, retryEntry, offpeakEntry, sideaskEntry, memoryEntry, cuaEntry]) {
+  for (const entry of [copyEntry, shareEntry, retryEntry, offpeakEntry, sideaskEntry, memoryEntry, cuaEntry, timeoutEntry]) {
     assert.equal(typeof entry.apply, 'function');
     assert.ok(Array.isArray(entry.inject), 'inject 必须是数组');
   }
@@ -85,6 +89,20 @@ test('七个入口都导出 name / inject / apply，且 name 与 Loader 行的 s
   assert.deepEqual(sideaskEntry.inject, []);
   assert.deepEqual(memoryEntry.inject, []);
   assert.deepEqual(cuaEntry.inject, []);
+  assert.deepEqual(timeoutEntry.inject, []);
+});
+
+test('超时配置行：不注册工具，独立挂载两道流式超时并注册诊断', () => {
+  const ctx = mockCtx();
+  timeoutEntry.apply(ctx, new timeoutEntry.Config({}));
+  assert.deepEqual(ctx.collected.tools, [], '超时配置组件不该注册模型工具');
+  const effects = ctx.collected.effects.length;
+  assert.ok(effects >= 1, '应通过 ctx.effect 注册诊断与清理');
+  assert.equal(timeoutEntry.Config.dict.streamFirstByteTimeoutMs.meta.default, 120_000);
+  assert.equal(timeoutEntry.Config.dict.streamIdleTimeoutMs.meta.default, 180_000);
+  for (const dispose of [...ctx.collected.disposers].reverse()) {
+    try { dispose(); } catch { /* 清理阶段忽略 */ }
+  }
 });
 
 test('电脑操作免确认行：不注册工具，只挂 user-questions/request 监听（prepend）与诊断，可独立挂载', () => {

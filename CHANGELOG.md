@@ -3,6 +3,13 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.3.2 — 2026-12-26
+
+### 补丁：README 去除过程叙述措辞
+
+- `README.md` 开发回归段落把「历轮事故」改为「历轮经验」，去掉 `readme-process-narrative` 警告（内容语义不变：仍指向 `docs/retrospective-2.3.0.md` 的历轮复盘与检查表）。版本 2.3.2。
+- **验证**：`node --test test/docs-contract.test.mjs` 5/5；`check-plugin-release --remote --github` 无警告通过；`git status` 干净、tag `v2.3.2` 已推送。
+
 ## 2.3.1 — 2026-12-26
 
 ### 补丁：固化 CUA 回归探针、文档防漂移回归与 2.3.0 复盘

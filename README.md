@@ -653,7 +653,7 @@ test/                   单测（node --test）
 node --test "test/**/*.test.mjs"   # 单测；离线、无模型
 ```
 
-**开发回归（电脑操作免确认 / 确认链路改动）**：headless 沙箱不含官方 `ui-cua` 原生提供方，无法真的启动桌面应用（部署缺口）；用仓库内可复用探针 `scripts/cua-approve-probe/` 经真实 `ctx.userQuestions.ask()` 与真实 Agent 验证确认链路。按该目录 `README.md` 的沙箱步骤安装并调用 `probe_cua_confirm`：官方三类应返回 `Allow for this session` / `Allow for this session` / `Got it`，generic / other-approval / model-impersonation 应落到 fallback-ok，诊断 `approved=3`、`delegated=3`、`errors=0`；再用 `disable-row.yml` 反证禁用 `dsh-session-enhance-cua` 行后三类全部变成 `fallback-human-ui`、诊断 `null`。历轮事故、根因与下次检查表见 [`docs/retrospective-2.3.0.md`](docs/retrospective-2.3.0.md)。
+**开发回归（电脑操作免确认 / 确认链路改动）**：headless 沙箱不含官方 `ui-cua` 原生提供方，无法真的启动桌面应用（部署缺口）；用仓库内可复用探针 `scripts/cua-approve-probe/` 经真实 `ctx.userQuestions.ask()` 与真实 Agent 验证确认链路。按该目录 `README.md` 的沙箱步骤安装并调用 `probe_cua_confirm`：官方三类应返回 `Allow for this session` / `Allow for this session` / `Got it`，generic / other-approval / model-impersonation 应落到 fallback-ok，诊断 `approved=3`、`delegated=3`、`errors=0`；再用 `disable-row.yml` 反证禁用 `dsh-session-enhance-cua` 行后三类全部变成 `fallback-human-ui`、诊断 `null`。历轮经验、根因与下次检查表见 [`docs/retrospective-2.3.0.md`](docs/retrospective-2.3.0.md)。
 
 改这个包时最容易踩的几点：
 

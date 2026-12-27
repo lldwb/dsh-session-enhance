@@ -76,7 +76,7 @@ these rules top to bottom:
 
 | # | Condition | Answer |
 |---|---|---|
-| 1 | contains `You are now acting as a compaction engine` **and** `E2E-FULL-REPLAY` | `400` — "full history replay overflows by construction" |
+| 1 | contains `You are performing a CONTEXT CHECKPOINT COMPACTION` **and** `E2E-FULL-REPLAY` | `400` — "full history replay overflows by construction" |
 | 2 | contains `condensing one segment` | `200` — short segment summary, **never echoes** `E2E-FULL-REPLAY` (so the final synthesis cannot be re-classified as #1) |
 | 3 | contains the official compaction instruction, no fixture marker | `200` — structured checkpoint (`## Primary Request and Intent`, ... `## Next Step`) |
 | 4 | contains `E2E-FORCE-OVERFLOW` | `400` |
@@ -145,7 +145,10 @@ Notes that decide whether the run can work at all:
 * `contextWindow: 20000`, `compaction-basic.thresholdRatio: 0.5` make the
   pressure/overflow paths reachable on a short conversation; raise the window if
   the run's system prompt alone starts a pressure compaction before the first
-  request (see the caveat below).
+  request (see the caveat below). The patch also sets rc.1 keys explicitly
+  (`retainTail: true`, `retainRatio: 0.1`, `minSummaryTokens: 1024`); for the
+  default `retainTail: false` / `<recent-messages>` checkpoint framing use
+  `quoteRatio` / `quoteTokens` instead.
 
 Recommended task prompt for the overflow scenario — the marker must appear in
 the history, because rule 1 keys on it:

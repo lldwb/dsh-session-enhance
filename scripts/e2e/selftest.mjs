@@ -34,8 +34,8 @@ import { fileURLToPath } from 'node:url'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SERVER = path.join(HERE, 'mock-anthropic-server.mjs')
 
-/** The official compaction instruction's stable first line (`dsh-compaction-basic`). */
-const OFFICIAL = 'You are now acting as a compaction engine for this AI coding assistant.'
+/** The official compaction instruction's stable first line (`dsh-compaction-basic`, rc.1). */
+const OFFICIAL = 'You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.'
 /** The plugin's per-segment instruction's stable first line (`lib/compact/summarizer.mjs`). */
 const SEGMENT = 'You are condensing one segment of a longer engineering conversation.'
 /** Fixture markers defined by the task contract. */
@@ -314,7 +314,7 @@ async function main() {
       'segment summary does not echo any fixture marker or the official instruction',
       !segmentSse.text.includes(FULL_REPLAY)
         && !segmentSse.text.includes(FORCE)
-        && !segmentSse.text.includes('You are now acting as a compaction engine'),
+        && !segmentSse.text.includes('You are performing a CONTEXT CHECKPOINT COMPACTION'),
       segmentSse.text.slice(0, 200),
     )
 

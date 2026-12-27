@@ -46,8 +46,10 @@
   config:
     thresholdRatio: 0.5
     headroomTokens: 2048
+    retainTail: true
     retainRatio: 0.1
     maxTokens: 1024
+    minSummaryTokens: 1024
 
 - id: agent-default-model
   name: '@deepseek-ai/dsh-agent-default-model'

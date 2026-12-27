@@ -43,8 +43,8 @@ import path from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
-/** Stable fragment of the official compaction instruction (`dsh-compaction-basic`). */
-const OFFICIAL_COMPACTION_MARKER = 'You are now acting as a compaction engine'
+/** Stable fragment of the official rc.1 compaction instruction (`dsh-compaction-basic`). */
+const OFFICIAL_COMPACTION_MARKER = 'You are performing a CONTEXT CHECKPOINT COMPACTION'
 
 /** Stable fragment of the plugin's per-segment instruction (`lib/compact/summarizer.mjs`). */
 const SEGMENT_MARKER = 'condensing one segment'

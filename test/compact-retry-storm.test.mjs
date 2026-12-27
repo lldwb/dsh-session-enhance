@@ -1,73 +1,152 @@
 /**
- * 1.37.0：绕开 `llm-retry mode: "always"` 的重试风暴。
+ * DSH 0.4.0-rc.1：`llm-retry` 与官方 `compaction-basic` 已共同挂在 `agent/request-finish` 上。
  *
- * 现场（2026-12-03 00:38，session-6b630cba 与 8aa0c69b **同时**卡死）：
- * - 上游 400：`Your request resulted in more tokens than this model's maximum context length allows.`
- *   （`code: CONTEXT_WINDOW_EXCEEDED`）；
- * - profile 的 `llm-pi-ai` 是 `retryPolicy.mode: "always"`，把这个**不可恢复**的错当可重试，
- *   10 秒一次重试了 **1623 次**（另一会话 649 次），直到用户手动中止；
- * - L3 溢出恢复挂在 `agent/request-error`，而那个事件在 retry 层就被消化了 → **永远收不到**。
+ * 旧版（1.37.0）在 `session/event` 观察 `llm/retry` 的绕行补丁已删除：
+ * - `always` 模式先 `next()` 询问下游恢复并接受下游的 `retry` 决定；
+ * - `normal` 模式只重试自己的白名单 code；规范 `CONTEXT_WINDOW_EXCEEDED` 交给官方压缩；
+ * - 本插件以 `prepend` 注册 `agent/request-finish`，先 `next()`，只兜底被适配器
+ *   误分类成非规范 code 的超限文案（如 `INVALID_REQUEST` + `Input too long...`）。
  *
- * 所以改为观察 `session/event` 的 `llm/retry`：看到超限就主动压缩（同一轮限 2 次），
- * 让后续重试的请求真的变小。
+ * @module dsh-session-enhance/test/compact-retry-storm
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isOverflowFailure } from '../lib/compact/overflow.mjs';
+import { createCompactionDriver } from '../lib/compact/host.mjs';
 
-/** 复刻 host.mjs `onSessionEvent` 的判据与限流。 */
-function shouldCompactOnRetry({ event, state }) {
-  if (event?.type !== 'llm/retry') return false;
-  if (!isOverflowFailure(event.data?.failure)) return false;
-  const turn = Number(event.data?.turn);
-  if (state.lastOverflowTurn !== turn) {
-    state.lastOverflowTurn = turn;
-    state.overflowCompactions = 0;
-  }
-  if ((state.overflowCompactions ?? 0) >= 2) return false;
-  state.overflowCompactions = (state.overflowCompactions ?? 0) + 1;
-  return true;
+function makeEnv() {
+  const events = [];
+  const calls = { compactIfNeeded: [] };
+  const engine = {
+    compactIfNeeded: async (agent, trigger) => {
+      calls.compactIfNeeded.push(trigger);
+      agent.session.surface.replaceGeneration += 1;
+      return { shadowedSeqs: [1], shadowedTokenCount: 10 };
+    },
+  };
+  const ctx = {
+    get: (name) => (name === 'compaction' ? engine : undefined),
+    on: (name, handler, options) => {
+      events.push({ name, handler, options });
+      return () => {};
+    },
+    effect: (factory) => {
+      factory();
+      return () => {};
+    },
+    logger: { info() {}, warn() {}, debug() {} },
+  };
+  const driver = createCompactionDriver({ ctx, readAutoCompact: () => false, logger: ctx.logger });
+  const agent = {
+    session: {
+      id: 's-storm',
+      requestContext: () => ({ contextWindow: 1_000_000 }),
+      requestHeader: () => ({ config: { provider: 'sub2api', model: 'deepseek-flash', maxTokens: 0 } }),
+      surface: { replaceGeneration: 1 },
+    },
+    ctx: { get: () => undefined },
+  };
+  const payload = (reason) => ({
+    agent,
+    turn: 633,
+    step: 1,
+    attemptId: 'a1',
+    config: { provider: 'sub2api', model: 'deepseek-flash' },
+    reason,
+    startTime: 1,
+    endTime: 2,
+    retryPolicy: undefined,
+    signal: { aborted: false },
+  });
+  return { driver, events, calls, agent, payload };
 }
 
-/** 造一条 llm/retry 事件。 */
-function retryEvent(failure, turn = 633) {
-  return { type: 'llm/retry', data: { turn, retry: 1, provider: 'sub2api', failure } };
-}
-
-const OVERFLOW = {
-  message: '400 {"error":{"message":"Your request resulted in more tokens than this model\'s maximum context length allows. Please reduce the length of the messages or run compaction.","type":"invalid_request_error"}}',
-  code: 'CONTEXT_WINDOW_EXCEEDED',
-};
-
-test('1.37.0：超限重试 → 触发压缩（这就是重试风暴的解药）', () => {
-  const state = { lastOverflowTurn: null, overflowCompactions: 0 };
-  assert.equal(shouldCompactOnRetry({ event: retryEvent(OVERFLOW), state }), true);
+test('rc.1：attach 只注册 agent/request-finish（prepend），不再注册 request-error / session/event', () => {
+  const env = makeEnv();
+  env.driver.attach();
+  const names = env.events.map((event) => event.name);
+  assert.equal(names.includes('agent/request-finish'), true);
+  assert.equal(names.includes('agent/request-error'), false);
+  assert.equal(names.includes('session/event'), false);
+  assert.deepEqual(
+    env.events.find((event) => event.name === 'agent/request-finish').options,
+    { prepend: true },
+  );
 });
 
-test('1.37.0：同一轮最多压 2 次（避免与 retry 循环互相打架）', () => {
-  const state = { lastOverflowTurn: null, overflowCompactions: 0 };
-  assert.equal(shouldCompactOnRetry({ event: retryEvent(OVERFLOW), state }), true);
-  assert.equal(shouldCompactOnRetry({ event: retryEvent(OVERFLOW), state }), true);
-  assert.equal(shouldCompactOnRetry({ event: retryEvent(OVERFLOW), state }), false, '第 3 次不再压');
+test('rc.1：规范 CONTEXT_WINDOW_EXCEEDED 由下游（官方 + always llm-retry）决定，插件不重复压缩', async () => {
+  const env = makeEnv();
+  let downstreamCalls = 0;
+  const result = await env.driver.onRequestFinish(
+    env.payload({
+      kind: 'error',
+      failure: {
+        code: 'CONTEXT_WINDOW_EXCEEDED',
+        message: '400 maximum context length allows fewer tokens',
+      },
+    }),
+    async () => {
+      downstreamCalls += 1;
+      // 模拟 always 模式先 next()、官方压缩后返回 retry。
+      return { kind: 'retry' };
+    },
+  );
+  assert.equal(downstreamCalls, 1);
+  assert.deepEqual(result, { kind: 'retry' });
+  assert.equal(env.calls.compactIfNeeded.length, 0);
+  assert.equal(env.driver.diag().overflowDelegated, 1);
 });
 
-test('1.37.0：换一轮 → 计数重置，重新给 2 次机会', () => {
-  const state = { lastOverflowTurn: null, overflowCompactions: 0 };
-  shouldCompactOnRetry({ event: retryEvent(OVERFLOW, 633), state });
-  shouldCompactOnRetry({ event: retryEvent(OVERFLOW, 633), state });
-  assert.equal(shouldCompactOnRetry({ event: retryEvent(OVERFLOW, 634), state }), true);
+test('rc.1：非规范 code + 超限文案在下游不处理时由插件压缩一次并 retry', async () => {
+  const env = makeEnv();
+  let nextCalled = 0;
+  const result = await env.driver.onRequestFinish(
+    env.payload({
+      kind: 'error',
+      failure: {
+        code: 'INVALID_REQUEST',
+        status: 400,
+        message: 'Input too long: model limit 1048576 tokens, requested 1052445 tokens',
+      },
+    }),
+    async () => {
+      nextCalled += 1;
+      return undefined;
+    },
+  );
+  assert.deepEqual(result, { kind: 'retry' });
+  assert.deepEqual(env.calls.compactIfNeeded, ['context-overflow']);
+  assert.equal(nextCalled, 0, 'prepend 兜底成功后不应调用下游');
 });
 
-test('1.37.0：限流/配额类失败不触发压缩（压缩治不了限流）', () => {
-  const state = { lastOverflowTurn: null, overflowCompactions: 0 };
-  const rateLimit = { message: '429 {"error":{"message":"Upstream rate limit exceeded"}}', code: 'RATE_LIMITED' };
-  assert.equal(shouldCompactOnRetry({ event: retryEvent(rateLimit), state }), false);
+test('rc.1：aborted 终点不重试（即使文案命中超限）', async () => {
+  const env = makeEnv();
+  const result = await env.driver.onRequestFinish(
+    env.payload({
+      kind: 'aborted',
+      failure: {
+        code: 'INVALID_REQUEST',
+        status: 400,
+        message: 'Input too long: model limit 1048576 tokens, requested 1052445 tokens',
+      },
+    }),
+    async () => undefined,
+  );
+  assert.equal(result, undefined);
+  assert.equal(env.calls.compactIfNeeded.length, 0);
 });
 
-test('1.37.0：非 llm/retry 事件不受影响', () => {
-  const state = { lastOverflowTurn: null, overflowCompactions: 0 };
-  assert.equal(shouldCompactOnRetry({ event: { type: 'llm/retry-started', data: {} }, state }), false);
-  assert.equal(shouldCompactOnRetry({ event: { type: 'step/start', data: {} }, state }), false);
+test('rc.1：限流/配额类失败不触发压缩（压缩治不了限流）', async () => {
+  const env = makeEnv();
+  const result = await env.driver.onRequestFinish(
+    env.payload({
+      kind: 'error',
+      failure: { code: 'RATE_LIMIT', status: 429, message: '429 Upstream rate limit exceeded' },
+    }),
+    async () => undefined,
+  );
+  assert.equal(result, undefined);
+  assert.equal(env.calls.compactIfNeeded.length, 0);
+  assert.equal(env.driver.diag().overflowSeen, 0);
 });

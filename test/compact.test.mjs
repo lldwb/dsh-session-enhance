@@ -10,16 +10,17 @@ import test from 'node:test';
 import {
   DEFAULT_AUTO_FAILURE_LIMIT,
   DEFAULT_COMPACT_RATIO,
-  DEFAULT_MAX_OVERFLOW_RETRIES,
+  DEFAULT_HEADROOM_TOKENS,
   DEFAULT_PRUNE_RATIO,
   DEFAULT_WARNING_RATIO,
   TIER,
   effectiveWindow,
   formatRatio,
   normalizeRatio,
+  pressureBudget,
   resolveTier
 } from '../lib/compact/tiers.mjs';
-import { createCompactionDriver } from '../lib/compact/host.mjs';
+import { OVERFLOW_FALLBACK_RETRIES, createCompactionDriver } from '../lib/compact/host.mjs';
 import { readOption } from '../lib/compact/options.mjs';
 
 /** 构造一个 agent（带 preset 服务解析所需的 ctx）。 */
@@ -69,18 +70,19 @@ test('tiers：normalizeRatio 只接受 (0,1]', () => {
   assert.equal(normalizeRatio(undefined, 0.8), 0.8);
 });
 
-test('tiers：effectiveWindow = 窗口 − 输出预留', () => {
-  assert.equal(effectiveWindow({ contextWindow: 1_000, maxTokens: 200 }), 800);
+test('tiers：effectiveWindow = 模型窗口（rc.1 不再扣输出预留）', () => {
+  assert.equal(effectiveWindow({ contextWindow: 1_000, maxTokens: 200 }), 1_000);
   assert.equal(effectiveWindow({ contextWindow: 1_000 }), 1_000);
-  assert.equal(effectiveWindow({ contextWindow: 100, maxTokens: 500 }), 1);
+  assert.equal(effectiveWindow({ contextWindow: 100, maxTokens: 500 }), 100);
   assert.equal(effectiveWindow({}), undefined);
   assert.equal(effectiveWindow({ contextWindow: 0 }), undefined);
+  assert.equal(DEFAULT_HEADROOM_TOKENS, 32_768, 'rc.1 官方默认 headroomTokens');
 });
 
 test('tiers：resolveTier 在两级阈值处切换（1M 窗口，余量不构成约束）', () => {
   const base = { contextWindow: 1_000_000, maxTokens: 0 };
-  // 压力预算 = 1,000,000 − 0 − 65,536 = 934,464；两级阈值取 min(窗口×比例, 预算)。
-  // 1.33.0：阈值保持官方默认 0.6 / 0.8（用户要求不前移，只优化压缩逻辑本身）。
+  // rc.1：压力预算 = 1,000,000 − headroom 32,768 = 967,232；阈值取 min(窗口×比例, 预算)。
+  // 插件自有比例 0.6 / 0.8（显式覆盖；官方默认 thresholdRatio 是 0.9）。
   assert.equal(resolveTier({ ...base, totalTokens: 599_999 }).tier, TIER.NONE);
   assert.equal(resolveTier({ ...base, totalTokens: 600_000 }).tier, TIER.PRUNE);
   assert.equal(resolveTier({ ...base, totalTokens: 799_999 }).tier, TIER.PRUNE);
@@ -91,25 +93,30 @@ test('tiers：resolveTier 在两级阈值处切换（1M 窗口，余量不构成
   assert.equal(resolveTier({ ...base, totalTokens: 0 }).compactThresholdTokens, 800_000);
 });
 
-test('tiers：阈值按官方公式被 headroom + 摘要预留夹住（小窗口）', () => {
-  // 官方：min(窗口×0.8, 窗口−预留−65536)；1.43.0 再扣摘要输出预留
-  //（min(16,384, 窗口×5%) —— 128k 窗口下是 6,400）。
-  // 128k 窗口 + 8k 预留 → 预算 120,000−65,536−6,400 = 48,064，
-  // 于是 0.8×128k=102,400 被压到 48,064 —— 而不是 96,000（只按窗口比例算的结果）。
-  // 预算成为约束时 L1/L2 阈值相同（都等于预算），这是官方公式的直接后果。
+test('tiers：阈值按 rc.1 官方公式被 headroom 夹住（小窗口）', () => {
+  // rc.1 官方：threshold = floor(min(W × ratio, W − headroomTokens))，不再扣输出/摘要预留。
+  // 128k 窗口、默认 headroom 32,768 → 预算 95,232；L2 0.8 的上限 102,400 被压到 95,232；
+  // L1 0.6 = 76,800 仍低于预算，所以两级不同。
   const small = { contextWindow: 128_000, maxTokens: 8_000 };
-  assert.equal(resolveTier({ ...small, totalTokens: 48_063 }).tier, TIER.NONE);
-  assert.equal(resolveTier({ ...small, totalTokens: 48_064 }).tier, TIER.COMPACT);
-  assert.equal(resolveTier({ ...small, totalTokens: 0 }).compactThresholdTokens, 48_064);
-  assert.equal(resolveTier({ ...small, totalTokens: 0 }).pruneThresholdTokens, 48_064);
-  // 摘要预留按窗口比例收敛：1M 窗口取满 16,384（且不改变 0.8 比例约束下的阈值）。
+  assert.equal(pressureBudget(small), 95_232);
+  assert.equal(resolveTier({ ...small, totalTokens: 76_799 }).tier, TIER.NONE);
+  assert.equal(resolveTier({ ...small, totalTokens: 76_800 }).tier, TIER.PRUNE);
+  assert.equal(resolveTier({ ...small, totalTokens: 95_231 }).tier, TIER.PRUNE);
+  assert.equal(resolveTier({ ...small, totalTokens: 95_232 }).tier, TIER.COMPACT);
+  assert.equal(resolveTier({ ...small, totalTokens: 0 }).compactThresholdTokens, 95_232);
+  assert.equal(resolveTier({ ...small, totalTokens: 0 }).pruneThresholdTokens, 76_800);
+  // 引擎显式 headroomTokens 覆盖时按覆盖值算：128k − 2048 = 125,952，0.8 比例重新成为约束。
+  assert.equal(pressureBudget({ contextWindow: 128_000, headroomTokens: 2_048 }), 125_952);
+  assert.equal(
+    resolveTier({ ...small, headroomTokens: 2_048, totalTokens: 0 }).compactThresholdTokens,
+    102_400,
+  );
   const big = resolveTier({ contextWindow: 1_000_000, maxTokens: 0, totalTokens: 0 });
-  assert.equal(big.summaryReserveTokens, 16_384);
   assert.equal(big.compactThresholdTokens, 800_000);
 });
 
 test('tiers：窗口小于压缩余量时返回 NO_PRESSURE_BUDGET（不压缩，而不是永远压）', () => {
-  const decision = resolveTier({ contextWindow: 50_000, maxTokens: 0, totalTokens: 40_000 });
+  const decision = resolveTier({ contextWindow: 30_000, maxTokens: 0, totalTokens: 28_000 });
   assert.equal(decision.tier, TIER.NONE);
   assert.equal(decision.reason, 'NO_PRESSURE_BUDGET');
 });
@@ -275,39 +282,42 @@ test('driver：pre-step 内异常被吞掉，仍然 next()（宿主不兜异常�
   assert.equal(decision.kind, 'enter');
 });
 
-test('driver：溢出恢复在表层前进后返回 retry，且受每轮次数上限约束', async () => {
+/** 造一个 `agent/request-finish` payload（rc.1 字段）。 */
+function finishPayload(agent, reason, overrides = {}) {
+  return {
+    agent,
+    turn: 1,
+    step: 1,
+    attemptId: 'attempt-1',
+    config: { provider: 'test', model: 'test-model' },
+    reason,
+    startTime: 1,
+    endTime: 2,
+    retryPolicy: undefined,
+    signal: { aborted: overrides.signalAborted === true },
+  };
+}
+
+test('driver：规范 CONTEXT_WINDOW_EXCEEDED 委托官方（下游返回 retry 时原样透传、不重复压缩）', async () => {
   const env = makeDriverEnvironment({ auto: true });
   const agent = makeAgent({ generation: 1 });
-  // compactIfNeeded 成功即视为表层前进：把 generation 加一。
-  env.engine.compactIfNeeded = async () => {
-    agent.session.surface.replaceGeneration += 1;
-    return { shadowedSeqs: [1], shadowedTokenCount: 10 };
-  };
-  const payload = {
-    agent,
-    failure: { code: 'CONTEXT_WINDOW_EXCEEDED' },
-    signal: { aborted: false }
-  };
-  const first = await env.driver.onRequestError(payload, async () => undefined);
-  assert.deepEqual(first, { kind: 'retry' });
-
-  // 第二次：已达上限，交回 next()。
-  let nextCalled = 0;
-  const second = await env.driver.onRequestError(payload, async () => {
-    nextCalled += 1;
-    return undefined;
-  });
-  assert.equal(nextCalled, 1);
-  assert.equal(second, undefined);
+  const payload = finishPayload(agent, { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } });
+  const result = await env.driver.onRequestFinish(payload, async () => ({ kind: 'retry' }));
+  assert.deepEqual(result, { kind: 'retry' });
+  assert.equal(env.calls.compactIfNeeded.length, 0, '插件不得重复官方溢出恢复');
+  assert.equal(env.driver.statusFor(agent).providerOverflow, true);
+  const diag = env.driver.diag();
+  assert.equal(diag.overflowSeen, 1);
+  assert.equal(diag.overflowDelegated, 1);
+  assert.equal(diag.overflowAttempted, 0);
 });
 
-test('driver：溢出恢复在表层未前进时交回 next()', async () => {
-  const env = makeDriverEnvironment({ auto: true });
+test('driver：规范 CONTEXT_WINDOW_EXCEEDED 下游未处理时插件也不兜底（官方拥有该 code 的预算）', async () => {
+  const env = makeDriverEnvironment({ auto: false });
   const agent = makeAgent();
-  env.engine.compactIfNeeded = async () => null;
   let nextCalled = 0;
-  const result = await env.driver.onRequestError(
-    { agent, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' }, signal: { aborted: false } },
+  const result = await env.driver.onRequestFinish(
+    finishPayload(agent, { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }),
     async () => {
       nextCalled += 1;
       return undefined;
@@ -315,23 +325,119 @@ test('driver：溢出恢复在表层未前进时交回 next()', async () => {
   );
   assert.equal(nextCalled, 1);
   assert.equal(result, undefined);
+  assert.equal(env.calls.compactIfNeeded.length, 0);
+  assert.equal(env.driver.diag().overflowDelegated, 1);
+  assert.equal(env.driver.diag().overflowAttempted, 0);
 });
 
-test('driver：溢出恢复是安全网，autoCompact 关闭时也介入', async () => {
+test('driver：非规范 code + 超限文案由插件兜底一次（表层推进后返回 retry，仍服从 autoCompact=false）', async () => {
   const env = makeDriverEnvironment({ auto: false });
   const agent = makeAgent({ generation: 1 });
-  let attempts = 0;
-  env.engine.compactIfNeeded = async () => {
-    attempts += 1;
+  env.engine.compactIfNeeded = async (_agent, trigger) => {
+    env.calls.compactIfNeeded.push({ trigger });
     agent.session.surface.replaceGeneration += 1;
     return { shadowedSeqs: [1], shadowedTokenCount: 10 };
   };
-  const result = await env.driver.onRequestError(
-    { agent, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' }, signal: { aborted: false } },
+  const payload = finishPayload(agent, {
+    kind: 'error',
+    failure: {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: 'Input too long: model limit 1048576 tokens, requested 1052445 tokens',
+    },
+  });
+  const first = await env.driver.onRequestFinish(payload, async () => undefined);
+  assert.deepEqual(first, { kind: 'retry' });
+  assert.equal(env.calls.compactIfNeeded.length, 1);
+  assert.equal(env.calls.compactIfNeeded[0].trigger, 'context-overflow');
+  // 每个 agent 只兜底一次（成功响应或 agent 空闲时重置）。
+  let nextCalled = 0;
+  const second = await env.driver.onRequestFinish(payload, async () => {
+    nextCalled += 1;
+    return undefined;
+  });
+  assert.equal(nextCalled, 1);
+  assert.equal(second, undefined);
+  assert.equal(env.calls.compactIfNeeded.length, 1);
+  assert.equal(env.driver.diag().overflowAttempted, 1);
+  // 成功响应（stop / tool-calls）重置兜底计数。
+  await env.driver.onRequestFinish(
+    finishPayload(agent, { kind: 'stop' }),
     async () => undefined
   );
-  assert.deepEqual(result, { kind: 'retry' });
-  assert.equal(attempts, 1);
+  const third = await env.driver.onRequestFinish(payload, async () => undefined);
+  assert.deepEqual(third, { kind: 'retry' });
+  assert.equal(env.calls.compactIfNeeded.length, 2);
+});
+
+test('driver：aborted 终点（含 signal 已中止）不重试、不压缩', async () => {
+  const env = makeDriverEnvironment({ auto: true });
+  const agent = makeAgent({ generation: 1 });
+  env.engine.compactIfNeeded = async () => {
+    agent.session.surface.replaceGeneration += 1;
+    return { shadowedSeqs: [1], shadowedTokenCount: 10 };
+  };
+  const overflowText = {
+    code: 'INVALID_REQUEST',
+    message: 'Input too long: model limit 1000 tokens, requested 2000 tokens',
+  };
+  const abortedFinish = await env.driver.onRequestFinish(
+    finishPayload(agent, { kind: 'aborted', failure: overflowText }),
+    async () => undefined
+  );
+  assert.equal(abortedFinish, undefined);
+  // 官方对 aborted 结束的规范 code 仍可处理；插件兜底只对 error 生效。
+  const abortedSignal = await env.driver.onRequestFinish(
+    finishPayload(agent, { kind: 'error', failure: overflowText }, { signalAborted: true }),
+    async () => undefined
+  );
+  assert.equal(abortedSignal, undefined);
+  assert.equal(env.calls.compactIfNeeded.length, 0);
+});
+
+test('driver：非规范超限文案兜底在引擎空转 / 抛错 / 表层未前进时交回下游', async () => {
+  const payloadFailure = {
+    code: 'INVALID_REQUEST',
+    status: 400,
+    message: "The input is longer than the model's context length",
+  };
+  // 引擎返回 null（空转）
+  const envNull = makeDriverEnvironment({ auto: false });
+  envNull.engine.compactIfNeeded = async () => null;
+  assert.equal(
+    await envNull.driver.onRequestFinish(
+      finishPayload(makeAgent(), { kind: 'error', failure: payloadFailure }),
+      async () => undefined
+    ),
+    undefined
+  );
+  assert.equal(envNull.driver.diag().overflowAttempted, 1);
+  assert.equal(envNull.driver.diag().overflowEmpty, 1);
+  // 引擎抛错
+  const envThrow = makeDriverEnvironment({ auto: false });
+  envThrow.engine.compactIfNeeded = async () => {
+    throw new Error('boom');
+  };
+  assert.equal(
+    await envThrow.driver.onRequestFinish(
+      finishPayload(makeAgent(), { kind: 'error', failure: payloadFailure }),
+      async () => undefined
+    ),
+    undefined
+  );
+  assert.equal(envThrow.driver.diag().overflowFailed, 1);
+  assert.match(envThrow.driver.diag().overflowLastError, /boom/);
+  // 表层未前进（replaceGeneration 不变）
+  const envNoProgress = makeDriverEnvironment({ auto: false });
+  envNoProgress.engine.compactIfNeeded = async () => ({ shadowedSeqs: [], shadowedTokenCount: 0 });
+  assert.equal(
+    await envNoProgress.driver.onRequestFinish(
+      finishPayload(makeAgent({ generation: 3 }), { kind: 'error', failure: payloadFailure }),
+      async () => undefined
+    ),
+    undefined
+  );
+  assert.equal(envNoProgress.driver.diag().overflowEmpty, 1);
 });
 
 test('driver：暂时性失败连续 3 次后熔断，空闲（轮结束）后重置', async () => {
@@ -388,16 +494,16 @@ test('driver：自动压缩成功后清零失败计数', async () => {
 test('driver：statusFor 给出有效窗口、熔断状态与最近决策', () => {
   const env = makeDriverEnvironment({ auto: true });
   const agent = makeAgent({ contextWindow: 1_000, maxTokens: 200 });
-  assert.equal(env.driver.effectiveWindowFor(agent), 800);
+  assert.equal(env.driver.effectiveWindowFor(agent), 1_000);
   const status = env.driver.statusFor(agent);
   assert.equal(status.autoFailures, 0);
   assert.equal(status.breakerOpen, false);
-  assert.equal(status.effectiveWindow, 800);
+  assert.equal(status.effectiveWindow, 1_000);
   assert.equal(status.lastPruned, 0);
   // 小窗口下预算被 headroom 吃光：明确给出 NO_PRESSURE_BUDGET，而不是假装「没压力」。
   assert.equal(status.lastDecision.tier, TIER.NONE);
   assert.equal(status.lastDecision.reason, 'NO_PRESSURE_BUDGET');
-  assert.equal(status.lastDecision.window, 800);
+  assert.equal(status.lastDecision.window, 1_000);
 });
 
 test('driver：autoCompact 关闭时 statusFor 明确回答 AUTO_OFF（为什么没压）', () => {
@@ -449,12 +555,12 @@ test('driver：pruneAll / describe / diag 的稳定形状', async () => {
     pruneRatio: DEFAULT_PRUNE_RATIO,
     compactRatio: DEFAULT_COMPACT_RATIO,
     warningRatio: DEFAULT_WARNING_RATIO,
-    headroomTokens: 65_536,
-    maxOverflowRetries: DEFAULT_MAX_OVERFLOW_RETRIES,
+    headroomTokens: DEFAULT_HEADROOM_TOKENS,
     autoFailureLimit: DEFAULT_AUTO_FAILURE_LIMIT,
+    overflowFallbackRetries: OVERFLOW_FALLBACK_RETRIES,
     // 1.42.0：摘要 effort 可配置（默认 low）。
     summaryReasoningEffort: 'low',
-    // 1.43.0：摘要输出预留（对齐 Claude Code 的 reservedTokensForSummary）。
+    // 分块摘要预算的摘要输出预留下限（不参与触发阈值）。
     summaryReserveTokens: 16_384
   });
   const diag = env.driver.diag();
@@ -708,15 +814,17 @@ function makeSummaryResult() {
   };
 }
 
-test('driver：request-error 用 prepend 注册（溢出恢复要抢在 llm-retry 之前）', () => {
+test('driver：request-finish 用 prepend 注册，不再注册已移除的 request-error / llm-retry 观察者', () => {
   const env = makeDriverEnvironment({ auto: false });
   env.driver.attach();
-  const entry = env.ctx.collected.events.find((event) => event.name === 'agent/request-error');
+  const entry = env.ctx.collected.events.find((event) => event.name === 'agent/request-finish');
   assert.ok(entry !== undefined);
   assert.deepEqual(entry.options, { prepend: true });
+  assert.equal(env.ctx.collected.events.some((event) => event.name === 'agent/request-error'), false);
+  assert.equal(env.ctx.collected.events.some((event) => event.name === 'session/event'), false);
 });
 
-test('driver：INVALID_REQUEST + 超限文案也触发溢出恢复（真实日志 11-23 的措辞）', async () => {
+test('driver：INVALID_REQUEST + 超限文案由 request-finish 兜底（真实日志 11-23 的措辞）', async () => {
   const env = makeDriverEnvironment({ auto: false });
   const agent = makeAgent({ generation: 1 });
   env.engine.compactIfNeeded = async (target, trigger, signal) => {
@@ -724,33 +832,31 @@ test('driver：INVALID_REQUEST + 超限文案也触发溢出恢复（真实日�
     agent.session.surface.replaceGeneration += 1;
     return { shadowedSeqs: [1], shadowedTokenCount: 10 };
   };
-  const result = await env.driver.onRequestError(
-    {
-      agent,
+  const result = await env.driver.onRequestFinish(
+    finishPayload(agent, {
+      kind: 'error',
       failure: {
         code: 'INVALID_REQUEST',
         status: 400,
         message:
           '400 {"error":{"message":"Upstream request failed: [invalid_request_error] Input too long: model limit 1048576 tokens, requested 1052445 tokens trace_id: 76a0814c8b3d6ad06ef5927dbecd94cd","type":"invalid_request_error"},"type":"error"}'
-      },
-      signal: { aborted: false }
-    },
+      }
+    }),
     async () => undefined
   );
   assert.deepEqual(result, { kind: 'retry' });
   assert.equal(env.calls.compactIfNeeded.length, 1);
 });
 
-test('driver：普通 INVALID_REQUEST（非超限文案）不触发溢出恢复', async () => {
+test('driver：普通 INVALID_REQUEST（非超限文案）不触发兜底', async () => {
   const env = makeDriverEnvironment({ auto: false });
   const agent = makeAgent();
   let nextCalled = 0;
-  const result = await env.driver.onRequestError(
-    {
-      agent,
-      failure: { code: 'INVALID_REQUEST', status: 400, message: 'tools.0.input_schema is invalid' },
-      signal: { aborted: false }
-    },
+  const result = await env.driver.onRequestFinish(
+    finishPayload(agent, {
+      kind: 'error',
+      failure: { code: 'INVALID_REQUEST', status: 400, message: 'tools.0.input_schema is invalid' }
+    }),
     async () => {
       nextCalled += 1;
       return undefined;
@@ -759,6 +865,18 @@ test('driver：普通 INVALID_REQUEST（非超限文案）不触发溢出恢复'
   assert.equal(nextCalled, 1);
   assert.equal(result, undefined);
   assert.equal(env.calls.compactIfNeeded.length, 0);
+});
+
+test('driver：tierOptions 读引擎已解析的 headroomTokens（显式覆盖生效）', () => {
+  const env = makeDriverEnvironment({ auto: true, totalTokens: 0 });
+  const agent = makeAgent({ contextWindow: 128_000 });
+  // 引擎未显式配置 headroom 时按 rc.1 官方默认 32,768：阈值被预算夹到 95,232。
+  env.engine.config = { maxTokens: 65_536 };
+  assert.equal(env.driver.decide(agent).compactThresholdTokens, 95_232);
+  // 引擎显式 headroomTokens: 2048（如 e2e patch）时，阈值回到 0.8 × 128k = 102,400。
+  env.engine.config = { maxTokens: 65_536, headroomTokens: 2_048 };
+  assert.equal(env.driver.decide(agent).compactThresholdTokens, 102_400);
+  assert.equal(env.driver.describe(agent).headroomTokens, 2_048);
 });
 
 // ---------------------------------------------------------------------------
@@ -787,8 +905,10 @@ test('driver：预算内的摘要原样走官方单次（不触发分块）', as
   const env = makeDriverEnvironment({ auto: false, services: { llm: makeStreamingLlm(llmCalls) } });
   const agent = makeSummarizableAgent();
   let originalCalls = 0;
-  env.engine.summarize = async () => {
+  let receivedInput;
+  env.engine.summarize = async (input) => {
     originalCalls += 1;
+    receivedInput = input;
     return makeSummaryResult();
   };
   env.engine.config = { maxTokens: 1024 };
@@ -802,6 +922,8 @@ test('driver：预算内的摘要原样走官方单次（不触发分块）', as
   assert.equal(originalCalls, 1);
   assert.equal(llmCalls.length, 0);
   assert.equal(result.llmStreamCall, true);
+  assert.equal(typeof receivedInput.inputTokens, 'number', 'rc.1 官方 summarizeWithLlm 需要 inputTokens 计算输出上限');
+  assert.ok(Number.isFinite(receivedInput.inputTokens) && receivedInput.inputTokens > 0);
   assert.equal(env.driver.diag().chunkedFallbacks, 0);
 });
 
@@ -841,6 +963,11 @@ test('driver：预估超预算时直接分块，段摘要走 llm.stream，总摘
   assert.equal(originalCalls, 1);
   assert.equal(synthesizeInputs[0].messages[0].role, 'system');
   assert.match(synthesizeInputs[0].messages[1].content[0].text, /consolidated summaries/);
+  assert.equal(
+    Number.isFinite(synthesizeInputs[0].inputTokens),
+    true,
+    'rc.1：精简后的总摘要输入必须带 inputTokens（缺失会让官方 fittedOutputCap 算出 NaN，compaction/summary 被 Session 拒绝）',
+  );
   // 结果不再声称只由一次 llm.stream 产生。
   assert.equal('llmStreamCall' in result, false);
   assert.equal(env.driver.diag().chunkedFallbacks, 1);

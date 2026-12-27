@@ -46,21 +46,22 @@ test('1.43.0：摘要预留按窗口比例收敛（1M 取满 16K，128K 取 5% =
   assert.equal(summaryReserveFor({ contextWindow: 1_000_000, summaryReserveTokens: 8_192 }), 8_192);
 });
 
-test('1.43.0：压力预算 = 窗口 − 输出预留 − headroom − 摘要预留', () => {
-  // 1M：1,000,000 − 0 − 65,536 − 16,384 = 918,080
-  assert.equal(pressureBudget({ contextWindow: 1_000_000, maxTokens: 0 }), 918_080);
-  // 128K + 8K 预留：128,000 − 8,000 − 65,536 − 6,400 = 48,064
-  assert.equal(pressureBudget({ contextWindow: 128_000, maxTokens: 8_000 }), 48_064);
+test('0.4.0-rc.1：压力预算 = 窗口 − headroom（不再扣输出预留/摘要预留）', () => {
+  // 1M：1,000,000 − 32,768 = 967,232
+  assert.equal(pressureBudget({ contextWindow: 1_000_000, maxTokens: 0 }), 967_232);
+  // 128K + 8K 输出预留：128,000 − 32,768 = 95,232（rc.1 不再扣 8K 输出预留）
+  assert.equal(pressureBudget({ contextWindow: 128_000, maxTokens: 8_000 }), 95_232);
+  // 显式覆盖 headroomTokens 时按覆盖值算
+  assert.equal(pressureBudget({ contextWindow: 128_000, headroomTokens: 2_048 }), 125_952);
 });
 
-test('1.43.0：resolveTier 暴露生效的摘要预留，且 1M 窗口下阈值仍由 0.8 比例约束', () => {
+test('0.4.0-rc.1：resolveTier 阈值按 rc.1 公式，1M 窗口下由插件自有 0.8 比例约束', () => {
   const big = resolveTier({ contextWindow: 1_000_000, maxTokens: 0, totalTokens: 0 });
-  assert.equal(big.summaryReserveTokens, 16_384);
   assert.equal(big.compactThresholdTokens, 800_000);
   assert.equal(big.pruneThresholdTokens, 600_000);
   const small = resolveTier({ contextWindow: 128_000, maxTokens: 8_000, totalTokens: 0 });
-  assert.equal(small.summaryReserveTokens, 6_400);
-  assert.equal(small.compactThresholdTokens, 48_064);
+  assert.equal(small.compactThresholdTokens, 95_232, '0.8×128k=102,400 被 128k−32,768 夹住');
+  assert.equal(small.pruneThresholdTokens, 76_800);
 });
 
 // ---------------------------------------------------------------------------
@@ -80,9 +81,10 @@ test('1.43.0：单次摘要上限按窗口放大并夹取可用预算（1M → 8
   assert.equal(tiny, undefined);
 });
 
-test('1.43.0：上限放大后，官方保留尾部 16% 的被压范围在 1M 窗口走单次', () => {
+test('0.4.0-rc.1：上限放大后，1M 窗口的常规压力被压范围仍走单次', () => {
   const budget = resolveChunkBudget({ contextWindow: 1_000_000, summaryMaxTokens: 65_536, toolsTokens: 6_000 });
-  // 触发时被压范围 ≈ 0.8×窗口 − 0.16×窗口 = 640K，保守估算 ×1.25 = 800K，仍在上限内。
+  // rc.1 官方默认阈值 0.9 且 retainTail 默认 false；插件 auto 模式在 0.8 触发。
+  // 常规被压范围（约 640K–800K）乘保守系数落在 800K 单次上限内。
   const decision = decideSummaryPath({
     estimated: 800_000,
     available: budget?.available,

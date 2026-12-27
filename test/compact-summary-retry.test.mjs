@@ -4,7 +4,7 @@
  * 现场（2026-12-04，session-3ddd97d9）：
  * - 手动 `/compact` 的唯一一次摘要请求在 121 秒后拿到 `503 Service temporarily unavailable`，
  *   整次压缩判死，用户只看到官方泛化文案；
- * - `llm-retry` 只挂在 agent loop 的 `agent/request-error`，压缩摘要走引擎内独立的
+ * - `llm-retry` 只挂在 agent loop 的请求恢复点，压缩摘要走引擎内独立的
  *   `ctx.llm.stream()`，此前没有任何重试；
  * - 失败后的三个回合里 pre-step 每轮把压缩推迟到 turn-stopping，而回合都被用户中止
  *   （turn-stopping 直接 return）→ 51 次超限重试、零次压缩尝试。
@@ -24,7 +24,7 @@ import {
   engineFor,
   installEagerSummarizer,
 } from '../lib/compact/host.mjs';
-import { isSessionReentryError, retryTransient } from '../lib/compact/overflow.mjs';
+import { retryTransient } from '../lib/compact/overflow.mjs';
 import { TIER } from '../lib/compact/tiers.mjs';
 
 /** 构造 mock 插件上下文。 */
@@ -154,11 +154,6 @@ function makeDriverEnvironment(options = {}) {
     },
   };
   return env;
-}
-
-/** 让 onSessionEvent 里的 `void (async () => …)()` 跑完。 */
-async function flushAsync() {
-  await new Promise((resolve) => setTimeout(resolve, 5));
 }
 
 // ---------------------------------------------------------------------------
@@ -326,64 +321,103 @@ test('1.41.0：上一次推迟没兑现（回合被中止）时，下一次 pre-
   assert.equal(env.driver.statusFor(agent).deferredPending, false);
 });
 
-test('1.41.0：收到 CONTEXT_WINDOW_EXCEEDED 后 pre-step 不再推迟（即使比例低于 0.9）', async () => {
+/** 造一个 `agent/request-finish` payload（rc.1 字段）。 */
+function finishPayload(agent, reason, overrides = {}) {
+  return {
+    agent,
+    turn: 7,
+    step: 1,
+    attemptId: 'attempt-1',
+    config: { provider: 'sub2api', model: 'deepseek-flash' },
+    reason,
+    startTime: 1,
+    endTime: 2,
+    retryPolicy: undefined,
+    signal: { aborted: overrides.signalAborted === true },
+  };
+}
+
+/** 造一个非规范 code 的超限文案失败（真实日志 11-23 的措辞）。 */
+const MISCLASSIFIED_OVERFLOW = {
+  code: 'INVALID_REQUEST',
+  status: 400,
+  message: 'Input too long: model limit 1048576 tokens, requested 1052445 tokens',
+};
+
+test('rc.1：超限失败（request-finish）后 pre-step 不再推迟（即使比例低于 0.9）', async () => {
   const env = makeDriverEnvironment({ auto: true, totalTokens: 850_000 });
   const agent = makeAgent();
   env.agent = agent;
-  env.driver.onSessionEvent(agent.session, {
-    type: 'llm/retry',
-    data: {
-      turn: 7,
-      retry: 1,
-      failure: {
-        code: 'CONTEXT_WINDOW_EXCEEDED',
-        message: "400 more tokens than this model's maximum context length allows",
-      },
-    },
-  });
-  await flushAsync();
+  // 规范 code：下游（官方 compaction-basic）返回 retry，插件只记状态、不重复压缩。
+  const result = await env.driver.onRequestFinish(
+    finishPayload(agent, { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'over' } }),
+    async () => ({ kind: 'retry' }),
+  );
+  assert.deepEqual(result, { kind: 'retry' });
   assert.equal(env.driver.statusFor(agent).providerOverflow, true);
-  // 溢出监听本身会先压一次（context-overflow），随后 pre-step 不应再推迟。
-  assert.equal(env.engine.calls.compactIfNeeded.length, 1);
-  assert.equal(env.engine.calls.compactIfNeeded[0], 'context-overflow');
+  assert.equal(env.engine.calls.compactIfNeeded.length, 0, '规范 code 由官方压缩，插件不重复');
 
   const decision = await env.driver.runAutoTier(agent, { aborted: false }, 'pre-step');
   assert.equal(decision.tier, TIER.COMPACT);
   assert.notEqual(decision.reason, 'DEFERRED_TO_TURN_STOPPING', '不得再推迟');
-  assert.equal(env.engine.calls.compactIfNeeded.length, 2, 'pre-step 必须真的压缩');
+  assert.equal(env.engine.calls.compactIfNeeded.length, 1, 'pre-step 必须真的压缩');
+  assert.equal(env.engine.calls.compactIfNeeded[0], 'pressure');
 });
 
-test('1.41.0：压缩成功后清掉 providerOverflow', async () => {
+test('rc.1：压缩成功后清掉 providerOverflow', async () => {
   const env = makeDriverEnvironment({ auto: true, totalTokens: 850_000 });
   const agent = makeAgent();
   env.agent = agent;
-  env.driver.onSessionEvent(agent.session, {
-    type: 'llm/retry',
-    data: { turn: 7, retry: 1, failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'over' } },
-  });
-  await flushAsync();
+  await env.driver.onRequestFinish(
+    finishPayload(agent, { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'over' } }),
+    async () => ({ kind: 'retry' }),
+  );
   await env.driver.runAutoTier(agent, { aborted: false }, 'pre-step');
   assert.equal(env.driver.statusFor(agent).providerOverflow, false);
+});
+
+test('rc.1：非规范超限文案由 prepend 兜底直接处理，不依赖下游（下游会 retry 的原样模式也不空转）', async () => {
+  const env = makeDriverEnvironment({ auto: true, totalTokens: 850_000 });
+  const agent = makeAgent();
+  env.agent = agent;
+  env.engine.compactIfNeeded = async (_agent, trigger) => {
+    env.engine.calls.compactIfNeeded.push(trigger);
+    agent.session.surface.replaceGeneration += 1;
+    return { shadowedSeqs: [1], shadowedTokenCount: 10 };
+  };
+  let nextCalled = 0;
+  const result = await env.driver.onRequestFinish(
+    finishPayload(agent, { kind: 'error', failure: MISCLASSIFIED_OVERFLOW }),
+    async () => {
+      nextCalled += 1;
+      return { kind: 'retry' };
+    },
+  );
+  assert.deepEqual(result, { kind: 'retry' });
+  assert.equal(nextCalled, 0, '兜底成功后不应把同一失败再交给会原样重试的下游');
+  assert.deepEqual(env.engine.calls.compactIfNeeded, ['context-overflow']);
+  assert.equal(env.driver.diag().overflowAttempted, 1);
 });
 
 // ---------------------------------------------------------------------------
 // 溢出恢复的诊断可见性 + 引擎解析兜底
 // ---------------------------------------------------------------------------
 
-test('1.41.0：溢出恢复拿不到 compaction 引擎时不再静默（计数与最近错误可见）', async () => {
+test('rc.1：非规范超限文案拿不到 compaction 引擎时不再静默（计数与最近错误可见）', async () => {
   const env = makeDriverEnvironment({ auto: true, totalTokens: 850_000, withEngine: false });
   const agent = makeAgent();
   env.agent = agent;
-  env.driver.onSessionEvent(agent.session, {
-    type: 'llm/retry',
-    data: { turn: 7, retry: 1, failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'over' } },
-  });
-  await flushAsync();
+  const result = await env.driver.onRequestFinish(
+    finishPayload(agent, { kind: 'error', failure: MISCLASSIFIED_OVERFLOW }),
+    async () => undefined,
+  );
+  assert.equal(result, undefined);
   const diag = env.driver.diag();
   assert.equal(diag.overflowSeen, 1);
-  assert.equal(diag.overflowAttempted, 1);
+  assert.equal(diag.overflowAttempted, 0);
   assert.equal(diag.overflowFailed, 1);
   assert.match(diag.overflowLastError, /no compaction engine/i);
+  assert.equal('overflowReentry' in diag, false, '旧重入计数字段随 onSessionEvent 一并清理');
 });
 
 test('1.41.0：engineFor 依次尝试 preset / agent ctx / Host 平面，最后才放弃', () => {
@@ -401,44 +435,6 @@ test('1.41.0：engineFor 依次尝试 preset / agent ctx / Host 平面，最后�
 
   const noneCtx = makeCtx({});
   assert.equal(engineFor(noneCtx, bareAgent), undefined);
-});
-
-test('1.41.1：onSessionEvent 不在 append 发布窗口内同步压缩（推迟到宏任务）', async () => {
-  const env = makeDriverEnvironment({ auto: true, totalTokens: 850_000 });
-  const agent = makeAgent();
-  env.agent = agent;
-  env.driver.onSessionEvent(agent.session, {
-    type: 'llm/retry',
-    data: { turn: 7, retry: 1, failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'over' } },
-  });
-  // 同步阶段只能做状态标记；写会话的压缩必须等到发布窗口之外。
-  assert.equal(env.engine.calls.compactIfNeeded.length, 0, '不得在监听器同步栈里压缩');
-  assert.equal(env.driver.statusFor(agent).providerOverflow, true);
-  await flushAsync();
-  assert.equal(env.engine.calls.compactIfNeeded.length, 1, '宏任务里应真正执行压缩');
-});
-
-test('1.41.1：Session 重入保护错误被单独识别并计数（不再只剩不可见 warn）', async () => {
-  const engine = makeEngine();
-  engine.compactIfNeeded = async () => {
-    throw new Error('session append cannot reenter while another append is being published');
-  };
-  const env = makeDriverEnvironment({ auto: true, totalTokens: 850_000, engine });
-  const agent = makeAgent();
-  env.agent = agent;
-  env.driver.onSessionEvent(agent.session, {
-    type: 'llm/retry',
-    data: { turn: 7, retry: 1, failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'over' } },
-  });
-  await flushAsync();
-  const diag = env.driver.diag();
-  assert.equal(diag.overflowAttempted, 1);
-  assert.equal(diag.overflowFailed, 1);
-  assert.equal(diag.overflowReentry, 1, '重入错误应单独计数');
-  assert.match(diag.overflowLastError, /session append reentry/);
-  assert.equal(isSessionReentryError(new Error('session append cannot reenter while another append is being published')), true);
-  assert.equal(isSessionReentryError(new Error('maximum context length exceeded')), false);
-  assert.equal(isSessionReentryError(null), false);
 });
 
 test('1.41.1：installEagerSummarizer 在 compaction 就绪时给 Host 引擎装补丁（apply 层）', () => {

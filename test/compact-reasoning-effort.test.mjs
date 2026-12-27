@@ -222,6 +222,46 @@ test('1.42.0：readEffort 抛错时回落到默认 low', () => {
   assert.equal(calls.at(-1).reasoningEffort, 'low');
 });
 
+test('0.4.0-rc.1：官方 summarizeWithLlm 复制的路由 effort 在插件配置显式档位时被覆盖，inherit 保留', () => {
+  const calls = [];
+  const routedAgent = {
+    session: {
+      requestHeader: () => ({
+        config: { provider: 'p', model: 'm', reasoningEffort: 'max' },
+      }),
+    },
+  };
+  const makeCtx = (llm) => ({
+    get(name) {
+      if (name === 'llm') return llm;
+      if (name === 'agents') return { get: () => routedAgent };
+      return undefined;
+    },
+    effect(fn) {
+      return fn();
+    },
+  });
+  const base = () => ({ purpose: 'compaction', sessionId: 's1', provider: 'p', model: 'm', reasoningEffort: 'max' });
+
+  // 默认 low：官方复制的同路由 effort 被压回 low。
+  const llmLow = { stream(options) { calls.push(options); return (async function* empty() {})(); } };
+  installCompactionReasoningEffort(makeCtx(llmLow), {});
+  void llmLow.stream(base());
+  assert.equal(calls.at(-1).reasoningEffort, 'low');
+
+  // inherit：保留官方路由 effort。
+  const llmInherit = { stream(options) { calls.push(options); return (async function* empty() {})(); } };
+  installCompactionReasoningEffort(makeCtx(llmInherit), { readEffort: () => 'inherit' });
+  void llmInherit.stream(base());
+  assert.equal(calls.at(-1).reasoningEffort, 'max');
+
+  // 非复制值（调用方显式传的、与路由不同的 effort）不被覆盖。
+  const llmExplicit = { stream(options) { calls.push(options); return (async function* empty() {})(); } };
+  installCompactionReasoningEffort(makeCtx(llmExplicit), {});
+  void llmExplicit.stream({ ...base(), reasoningEffort: 'high' });
+  assert.equal(calls.at(-1).reasoningEffort, 'high');
+});
+
 test('1.41.7：没有 llm 服务时安装是 no-op，不抛错', () => {
   const ctx = { get: () => undefined, effect: () => {} };
   const dispose = installCompactionReasoningEffort(ctx, {});

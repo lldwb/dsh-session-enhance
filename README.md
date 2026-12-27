@@ -5,7 +5,7 @@
 给谁用：在 DSH（DeepSeek Harness）里跑长任务、需要复盘历史会话、需要把会话发给别人看、或想让会话只在空闲时段跑的人。
 
 - 仓库：<https://github.com/lldwb/dsh-session-enhance>（公开，MIT）
-- 要求：Node ≥ 20；面向当前 DSH 的 0.3 系列运行时
+- 要求：Node ≥ 20；面向 DSH 0.4.0-rc.1 运行时
 - 变更历史见 [CHANGELOG.md](CHANGELOG.md)
 
 ## 加载方式
@@ -60,7 +60,7 @@ dsh plugin add .
 - **保留子任务目录**。冷会话保留 subagentCatalog。旧子任务缺少目录时，在宿主正常解码完整日志后用已注册的 v6 定义补建，写入前复查版本、存活状态及缓存记录。查询服务最多保留一份空闲历史，已被引用的历史由宿主在释放后按需回收。关闭保护或卸载时恢复原容量。诊断中的 catalogRestored、catalogErrors、preparedEntries、preparedPinned 分别表示补建数、错误数、查询缓存数及使用中的缓存数。
 - **清理整日志交接缓存**：`sessionPersistence.coldLogMemo` 中超过 15 秒的条目会被删除；它只服务 observe→resume 的短暂交接，删除最多让下一次读取重放一次日志。
 - **卸载空闲普通会话**：仅处理桌面会话控制器创建或恢复的 `standard` 根会话。连续空闲两分钟后，每次巡检最多卸载一个。堆占用达到 70% 时，连续两次巡检确认空闲即可。写盘失败、事件数不一致、收到新消息、正在维护、仍有待处理输入或有在线下级时跳过。指挥官和子代理保留各自的生命周期。卸载后立即用官方冷摘要入口补发一次 `api-session/added`（必要时只读日志补建侧栏所需的投影记录），所以会话仍留在侧栏与工作区里（冷会话状态），不会因 `session/disposed` 被转发成 `api-session/removed` 而从界面消失；下次访问由 DSH 从磁盘重新加载。当前运行时缺少可用的冷摘要入口时，空闲卸载自动停用（fail-closed）并告警一次。
-- **大任务按需读取历史**：每轮最多处理一个大会话。对已经写入 JSONL、已退出当前对话的旧消息、工具结果和请求头，先做 JSON 和 Zstandard 往返校验，再用堆外缓冲保存内容。读取时解压并深度冻结。保留最近 1,024 条事件、当前上下文与所有任务状态。每新增 256 条可处理的记录或发生上下文替换时复查，包含本次运行中已写盘的历史。4 MiB 以上的日志串行解码，读到同一版本时复用宿主缓存，代理执行仍可并行。磁盘格式不变。依赖 DSH 0.3.0-rc.4 的内部结构，升级后应重新验证。
+- **大任务按需读取历史**：每轮最多处理一个大会话。对已经写入 JSONL、已退出当前对话的旧消息、工具结果和请求头，先做 JSON 和 Zstandard 往返校验，再用堆外缓冲保存内容。读取时解压并深度冻结。保留最近 1,024 条事件、当前上下文与所有任务状态。每新增 256 条可处理的记录或发生上下文替换时复查，包含本次运行中已写盘的历史。4 MiB 以上的日志串行解码，读到同一版本时复用宿主缓存，代理执行仍可并行。磁盘格式不变。依赖 DSH 0.4.0-rc.1 的内部结构，升级后应重新验证。
 - **本地诊断**：`$DSH_HOME/dsh-session-enhance/memory-hygiene.json` 只保留最近一次采样的时间、进程号和数值统计。启动、压缩后及每三次巡检更新。`residentPackedEvents` 是当前已压缩的事件数，`packedEvents` 是本轮插件加载后累计压缩数，`heapNowMb` 和 `heapLimitMb` 按 MiB 计。热更新前已有的代理没有交接卸载句柄，仍可压缩其持久化历史。
 - **堆压力保护**：堆使用达到上限 68% 时立即执行本轮清理并强制 GC、打 warn；达到 78% 时清空交接缓存。
 - **诊断**：主组件与「内存卸载」组件同时启用时，`context/diag` 的 `memoryHygiene` 字段给出 `active`、`sweeps`、`patchedDomains`、`liveAgents`、`trackedAgents`、`evictedAgents`、`lastEvicted`、`trimmedRecords`、`removedColdLogs`、`gcRuns`、`lastHeapUsedMb`、`heapLimitMb`、`lastHeapRatio`、`retentionSupported`、`warningCount`、`lastWarning` 等快照；「内存卸载」停用时该字段省略。
@@ -294,13 +294,13 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 ### 分级自动压缩：L1 / L2 / L3
 
-| 级 | 名称 | 动作 | 模型调用 | 触发（占**有效窗口**比例） |
+| 级 | 名称 | 动作 | 模型调用 | 触发（占模型窗口比例） |
 |---|---|---|---|---|
-| L1 | 微压缩 | **按需**修剪超预算工具结果：从新到旧替换，压力降回阈值以下就停（官方 `toolResultPruner.pruneContent` + 官方替换协议；前提缺失时回退 `pruneSession` 全量修剪） | 否 | ≥ 60%（`pruneRatio`） |
-| L2 | 深度压缩 | 官方 `compactIfNeeded('pressure')`：**先修剪全部可剪工具结果，再摘要最旧范围**，同一事务 | 是（1 次摘要） | ≥ 80%（`compactRatio`） |
-| L3 | 溢出恢复 | 官方 `compactIfNeeded('context-overflow')`，表层前进后重试该请求 | 是 | 提供方返回上下文超限（规范 code `CONTEXT_WINDOW_EXCEEDED`，或命中超限文案的 400/413） |
+| L1 | 微压缩 | **按需**修剪超预算工具结果：从新到旧替换，压力降回阈值以下就停（官方 `toolResultPruner.pruneContent` + 官方替换协议；前提缺失时回退 `pruneSession` 全量修剪） | 否 | ≥ 60%（`pruneRatio`，插件默认） |
+| L2 | 深度压缩 | 官方 `compactIfNeeded('pressure')`：**先修剪全部可剪工具结果，再摘要最旧范围**，同一事务 | 是（1 次摘要） | ≥ 80%（`compactRatio`，插件默认） |
+| L3 | 溢出恢复 | **官方 `compaction-basic` 接管**（`agent/request-finish` 上处理规范 `CONTEXT_WINDOW_EXCEEDED`、降额 `max-tokens` 与 `maxOverflowRetries` 默认 1，并与 `llm-retry` 的 `always` 下游询问协作）；插件仅在适配器把超限文案误分类成非规范 code 时兜底一次 | 是 | 提供方上下文超限 |
 
-**有效窗口** = 模型窗口 − 输出预留（最近请求头的 `maxTokens`）。**触发阈值**与官方 `compaction-basic` 逐字一致：`min(窗口 × 比例, 窗口 − 输出预留 − headroomTokens 65536)`，不写死 token 数。1M 窗口下两者恰好相等；小窗口下 headroom 会把阈值显著提前（128k 窗口 + 8k 预留 → 54,464 而不是 96,000）。窗口小于压缩余量时返回 `NO_PRESSURE_BUDGET`（官方在同样配置下抛 `TargetPressureConfigError`，不压缩）。
+**窗口与阈值口径（对齐 DSH 0.4.0-rc.1 官方 `compaction-basic`）**：压力预算 = `模型窗口 − headroomTokens`（官方默认 **32768**，不再扣输出预留或摘要输出预留）；触发阈值 = `floor(min(窗口 × 比例, 压力预算))`。`pruneRatio` 0.6 / `compactRatio` 0.8 是**插件自有默认（显式覆盖）**，不是官方默认——官方默认 `thresholdRatio` 是 **0.9**。`autoCompact: true` 时插件在 0.8 接管主动压力压缩（并读取该 agent 引擎已解析的 `headroomTokens`）；`autoCompact: false` 时交还官方，按官方的 0.9 阈值、`maxPressureFailures`（默认 3）执行。官方其余默认：`maxTokens` 显式配置优先、否则显式 `headroomTokens`、再否则 65536；`minSummaryTokens = min(16384, maxTokens)`；`retainTail` 默认 false（默认把近期对话引用进检查点，`quoteRatio` 0.16 / `quoteTokens` 32768）。窗口小于压缩余量时返回 `NO_PRESSURE_BUDGET`（官方在同样配置下抛 `TargetPressureConfigError`，不压缩）。
 
 **批处理（一次性断点）**：历史替换会让「从第一个被替换 token 起」的前缀缓存失效。所以 L2 不拆成「先修剪、下轮再摘要」——官方 `compactIfNeeded('pressure')` 在**同一个压缩事务**（一次 `compaction/start` … `compaction/end`）里先剪全部、再摘要，只换一次表层；L1 按需修剪，从新到旧替换、省够就停（剪得越靠前，失效的前缀缓存越多，「省够就停」同时降低不可逆损失与缓存代价）；自动模式下 L1 / L2 都在**同一个 `agent/pre-step`**（下一次请求发出前）完成，下一次请求看到的是最终表层，因此只产生一个缓存断点。
 
@@ -310,7 +310,7 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 
 每次决策（`tier` / `reason` / `total` / `measured` / `provider` / `baseline` / `pressedBy`）都会写日志，并进入 `get` RPC 的 `lastDecision`，用于回答「这一轮为什么没压」。
 
-**动作行的预警后缀**：压力 ≥ 有效窗口 90% 时，面板那一行显示「上下文即将用尽」。
+**动作行的预警后缀**：压力 ≥ 模型窗口 90% 时，面板那一行显示「上下文即将用尽」。
 
 ### 压缩请求自身超窗时：分块摘要兜底
 
@@ -323,11 +323,11 @@ DSH 自带官方上下文 meter（composer 下方的小圆环 + 百分比），�
 3. **段内再次超窗**：二分该段重试（深度 ≤ 6）；单条消息就超预算时头尾截断并标注（只影响本次摘要输入，不改会话）；**段级调用**总数有上限（48 次；每次段调用自身还可能有瞬态重试与输出上限重试，真实模型请求会更多）。
    整个压缩仍是**一个事务**（一次 `compaction/start` … `compaction/end`、一次表层替换）；任何一步走到上限都**失败退出**，绝不写半截摘要。
 
-**摘要推理档位（`summaryReasoningEffort`）**：压缩摘要默认用 `low` 的 reasoning effort，而不是继承会话当前档位。原因：会话常用 `max`，而摘要任务是「压缩一段 transcript」，深度推理既不需要，又会把输出上限烧掉——推理 token 与正文共用同一个 `maxTokens`，推理吃满时正文为空，压缩会以 `segment summary hit the token cap with no text` 判死。`low` 同时也是上游允许集合里最低的非 `off` 值（`off` 会被适配层翻译成「省略」，触发 400）。需要旧行为时在 profile 补丁里配 `summaryReasoningEffort: inherit`（跟随会话档位）。
+**摘要推理档位（`summaryReasoningEffort`）**：压缩摘要默认用 `low` 的 reasoning effort，而不是继承会话当前档位。原因：会话常用 `max`，而摘要任务是「压缩一段 transcript」，深度推理既不需要，又会把输出上限烧掉——推理 token 与正文共用同一个 `maxTokens`，推理吃满时正文为空，压缩会以 `segment summary hit the token cap with no text` 判死。`low` 同时也是上游允许集合里最低的非 `off` 值（`off` 会被适配层翻译成「省略」，触发 400）。需要跟随会话档位时在 profile 补丁里配 `summaryReasoningEffort: inherit`。DSH 0.4.0-rc.1 的官方单次摘要会把当前路由的 `reasoningEffort` 原样复制给同一路由的压缩请求；插件在配置了显式档位（默认 `low`）时把这种与路由完全一致的复制值压回配置档位，`inherit` 时保留路由值。
 
 **段摘要的输出上限会自适应**：第一次用 8K；若 finish 是 `max-tokens` 且正文为空（典型是 reasoning 吃满），自动降 effort 到 `low` 并把输出上限放大到 16K 重试一次。官方单次摘要的同类失败（`summarization truncated at the token cap (incomplete checkpoint)`）也会按「可回退」处理，转分块摘要，而不是让整次压缩失败。
 
-**摘要输出预留与「单次优先」**（对齐 Claude Code 的 `reservedTokensForSummary`）：压力预算里除了「主请求输出预留 + headroom」之外，再扣一份摘要自身的输出预留（默认 16K，小窗口收敛到窗口的 5%），保证**摘要请求自己也装得下**，而不是等它超窗后靠分块救。单次摘要的输入上限也从固定 250K 改为 `min(可用预算, max(250K, 窗口 × 0.8))`（1M 窗口 ≈ 800K，覆盖「触发时被压范围 ≈ 0.64×窗口」）：大会话优先走官方单次（复用前缀缓存、少一个「某个段摘要失败就整次失败」的单点），只有超过窗口比例、或单次真的抛超窗/栈溢出/超时才退到分块。
+**摘要输出预留（仅用于分块预算）与「单次优先」**：触发阈值不再扣摘要输出预留（rc.1 官方只扣 `headroomTokens`）。分块预算在估算可用输入时仍给摘要输出留空间（优先引擎 `config.maxTokens`，缺省用 16K 与小窗口 5% 的下限兜底），保证段摘要/总摘要请求自己也装得下。单次摘要输入上限是插件启发式 `min(可用预算, max(250K, 窗口 × 0.8))`（1M 窗口 ≈ 800K）：大会话优先走官方单次（复用前缀缓存、少一个「某个段摘要失败就整次失败」的单点），只有超过窗口比例、或单次真的抛超窗/栈溢出/超时才退到分块。
 
 **压缩失败的建议按 `stop_reason` 口径分类**：`lastError` RPC 会把最近一次 `compaction/end.error` 分成 `OUTPUT_CAP`（输出上限截断 → 调大 maxTokens / 降低 `summaryReasoningEffort`）、`UPSTREAM_TRANSIENT`（429/5xx → 稍后重试）、`OVERFLOW`（摘要请求超窗 → 减少历史或更早压缩）、`ABORTED`（用户中止）与 `SUMMARY_UNUSABLE`（换摘要模型），并各给一条可执行建议。
 
@@ -351,19 +351,15 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 
 覆盖所有入口：自动压力压缩（L2）、溢出恢复（L3）、手动 `/compact`（面板按钮与打字命令）与切模型的压力检查都走同一个 `summarize`，所以「Compaction could not produce a useful summary」这类自身超窗失败在四条路径上一并消失。
 
-**溢出判据不只看 code**：同一类「请求超过模型窗口」在不同上游文案下会被记成不同 code——`maximum context length …` 是 `CONTEXT_WINDOW_EXCEEDED`，而 `Input too long: model limit N tokens, requested M tokens`、`The input is longer than the model's context length` 可能是 `INVALID_REQUEST`。只认 code 会漏判（重发同一请求永远不会成功），所以插件按「规范 code **或** 明确超限文案」判定，并排除限流 / 配额措辞。
+**溢出判据不只看 code（rc.1 瘦身兜底）**：DSH 0.4.0-rc.1 移除了 `agent/request-error`，官方 `compaction-basic` 在 `agent/request-finish` 上处理规范 `CONTEXT_WINDOW_EXCEEDED`（`error` / `aborted` 且信号未中止时调用 `compactIfNeeded('context-overflow')`，表层 `replaceGeneration` 前进后返回 `{ kind: 'retry' }`，受 `maxOverflowRetries` 默认 1 约束；降额 `max-tokens` 同样由它重试）。`llm-retry` 也在该 waterfall 上：`always` 模式先询问下游并接受其 `retry` 决定，`normal` 模式只重试自身白名单 code。插件不再注册 `agent/request-error`，也不监听 `session/event` 的 `llm/retry`。保留的兜底只针对「适配器把明确超限文案记成非规范 code」：`Input too long: model limit N tokens, requested M tokens`、`The input is longer than the model's context length` 等可能是 `INVALID_REQUEST`，官方只认规范 code 不会处理（`llm-retry` 的 `normal` 模式也不重试该 code，`always` 模式会原样反复重试）。插件以 `prepend` 挂 `agent/request-finish`：规范 `CONTEXT_WINDOW_EXCEEDED`、`aborted`、非超限失败一律 `next()` 交给下游；只对 `reason.kind === 'error'`、信号未中止、文案命中超限且 code 不是规范 `CONTEXT_WINDOW_EXCEEDED` 的失败直接调用 `compactIfNeeded('context-overflow')`，表层推进后返回 `{ kind: 'retry' }`（每 agent 一次；成功响应或 agent 空闲时重置）；兜底拿不到引擎/空转/失败时再 `next()` 交回下游。判据排除限流 / 配额措辞。
 
-**监听顺序**：`agent/request-error` 用 `prepend` 注册。`llm-retry` 的 `mode: "always"` 等监听器也会处理同一个失败；顺序不对时溢出恢复可能被挤到后面甚至不执行，因此本插件必须排在前面。
+**分块工作量上限**：分块摘要只处理「最新一个窗口」的原文（`min(段上限 × 段数, 可用分块预算)`），更旧的内容整段丢弃，并把 `[N older line(s) omitted ...]` 这行**喂给摘要模型**（作为 transcript 首行），提示它这段历史已被省略；最终 checkpoint 是模型生成的摘要，**不保证逐字回显该标记**。
 
-**写入时机**：`session/event` 是「post-commit append feed」，监听器在 `Session.append` 的发布窗口内同步执行——此时**任何** `session.append(...)`（包括 `compaction/start` 与 pruner 的 `compaction/prune`）都会被重入保护拒绝。所以 L3 的整段压缩（解析、装补丁、修剪、摘要）都推迟到宏任务里执行；命中重入错误时会单独计数并打可见 warn，不会静默。
-
-**分块工作量上限**：分块摘要只处理「最新一个窗口」的原文（`min(段上限 × 段数, 有效窗口)`），更旧的内容整段丢弃，并把 `[N older line(s) omitted ...]` 这行**喂给摘要模型**（作为 transcript 首行），提示它这段历史已被省略；最终 checkpoint 是模型生成的摘要，**不保证逐字回显该标记**。
-
-**压缩日志**：`<DSH_HOME>/dsh-session-enhance/compact-journal.jsonl`（512KB 轮转，写盘失败自动禁用）记录 `attach` / `l2-start` / `l2-done` / `l2-failed` / `overflow-seen|attempt|done|failed` / `manual-start|done|failed|no-range|timeout`，以及分块摘要的 `single-shot-recoverable` / `chunked-start|done|failed` / `segment-start|done|failed`。`l2-*` 与分块/段记录都带 `sessionId`，段记录还带 `attempt` / `effort` / `maxTokens` / `elapsedMs` / `promptChars` / `textChars`——用来回答「这次压缩到底走到了哪一步、哪一段卡了多久、为什么失败」。路径与可用性可在 RPC `diag.journalPath` / `diag.journalEnabled` 里读到，计数与最近失败原文在 `diag.l2Attempts` / `diag.l2Failures` / `diag.chunkedRuns` / `diag.lastFailure` 里。测试进程（`node --test`）下日志默认禁用，避免把伪记录写进真实目录；手动压缩记录里带 `elapsedMs`（含修剪）与 `pruneMs`（单独修剪耗时）。
+**压缩日志**：`<DSH_HOME>/dsh-session-enhance/compact-journal.jsonl`（512KB 轮转，写盘失败自动禁用）记录 `attach` / `l2-start` / `l2-done` / `l2-failed` / `overflow-delegated|attempt|done|failed` / `manual-start|done|failed|no-range|timeout`，以及分块摘要的 `single-shot-recoverable` / `chunked-start|done|failed` / `segment-start|done|failed`。`l2-*` 与分块/段记录都带 `sessionId`，段记录还带 `attempt` / `effort` / `maxTokens` / `elapsedMs` / `promptChars` / `textChars`——用来回答「这次压缩到底走到了哪一步、哪一段卡了多久、为什么失败」。路径与可用性可在 RPC `diag.journalPath` / `diag.journalEnabled` 里读到，计数与最近失败原文在 `diag.l2Attempts` / `diag.l2Failures` / `diag.chunkedRuns` / `diag.lastFailure` 里。测试进程（`node --test`）下日志默认禁用，避免把伪记录写进真实目录；手动压缩记录里带 `elapsedMs`（含修剪）与 `pruneMs`（单独修剪耗时）。
 
 ### 摘要调用自身失败：暂时性上游错误重试
 
-`llm-retry` 只挂在 agent loop 的 `agent/request-error` 上，而压缩摘要走的是引擎内独立的 `ctx.llm.stream()` —— 摘要调用的一次 429/503 不会经过那层重试。所以本插件给**单次摘要、分块段摘要、分块总摘要**三条调用统一加了一层有界重试：
+`llm-retry` 只挂在 agent loop 的 `agent/request-finish`（请求恢复点）上，而压缩摘要走的是引擎内独立的 `ctx.llm.stream()` —— 摘要调用的一次 429/503 不会经过那层重试。所以本插件给**单次摘要、分块段摘要、分块总摘要**三条调用统一加了一层有界重试：
 
 - 只重试**明确暂时性**的信号（429/5xx/连接错误）；上下文超窗、abort、摘要无内容等立即抛出（超窗要靠分块/剪枝，重试只会再失败一次）；
 - 快速失败（单次 < 5 秒）最多 3 次尝试（0.8s / 1.6s 退避）；慢失败最多 2 次——上游半死时不会把 2 分钟放大成 6 分钟；
@@ -373,14 +369,14 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 
 自动压缩会「推迟到回合收尾」（`agent/turn-stopping`），前提是回合会正常收尾；回合被中止或一直重试时 turn-stopping 不会压，压力就降不下来。所以两种情况下 pre-step 不再推迟：
 
-- **提供方已确认超限**：收到 `CONTEXT_WINDOW_EXCEEDED`（`llm/retry` 或 `agent/request-error`）后记录 `providerOverflow`，下一次 pre-step 直接压；
+- **提供方已确认超限**：在 `agent/request-finish` 看到超限失败（规范 `CONTEXT_WINDOW_EXCEEDED` 或命中超限文案）后记录 `providerOverflow`，下一次 pre-step 直接压；
 - **上次推迟没兑现**：上一轮推迟后没有走到 turn-stopping，`deferredPending` 会在下一次 pre-step 强制兑现。
 
 这两条只改变「什么时候压」，不改阈值；`lastDecision` / `statusFor` 里能直接看到 `providerOverflow` 与 `deferredPending`。
 
 ### 失败熔断与确定性冷却
 
-自动压缩有两层失败保护：**熔断**（连续失败 3 次，本轮不再尝试）与**冷却**（确定性失败第一次就触发）。
+插件接管的自动压缩（`autoCompact: true`）有两层失败保护：**熔断**（连续失败 3 次，本轮不再尝试）与**冷却**（确定性失败第一次就触发）。`autoCompact: false` 时由官方 rc.1 自己的 `maxPressureFailures`（默认 3）约束官方压力压缩；两套状态各管自己的路径，不叠加。
 
 - **暂时性失败**（429/503/连接错误/超时）：累计到 3 次熔断；熔断在 agent 空闲（回合结束）时重置，下一回合再给机会——上游恢复后压缩就能成功；
 - **确定性失败**（输出上限空正文、栈溢出、协议/配置错误）：**第一次就进入冷却**（15 分钟），冷却期内 pre-step 直接返回 `COOLDOWN`（不再推迟、不再调用引擎），空闲也**不**重置。
@@ -389,13 +385,13 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 
 ### 引擎解析兜底与溢出诊断
 
-`agentService` 依赖 `agentPresets.serviceFor` / `agent.ctx.get`；两条都拿不到时，溢出恢复与自动压缩会**静默失效**。现在按 preset → agent ctx → Host 平面依次解析，全部失败时按 agent 告警一次；溢出恢复的计数（`overflowSeen` / `overflowAttempted` / `overflowFailed` / `overflowReentry` / `overflowLastError`）进入 `diag`（`overflowReentry > 0` 表示插件又在 append 发布窗口里写会话，属于插件缺陷；为 0 而 `overflowFailed > 0` 才是上游/摘要真失败），并改用带退避重试的调用。`agent/created` 时立刻给该 agent 可见的引擎装上分块摘要补丁，所以新进程里**直接输入 `/compact`**（不经过 pre-step）也有分块兜底。
+`agentService` 依赖 `agentPresets.serviceFor` / `agent.ctx.get`；两条都拿不到时，自动压缩与兜底会**静默失效**。现在按 preset → agent ctx → Host 平面依次解析，全部失败时按 agent 告警一次；溢出诊断进入 `diag`：`overflowSeen`（收到的超限失败尝试）、`overflowDelegated`（规范 `CONTEXT_WINDOW_EXCEEDED` 交给官方的次数）、`overflowAttempted` / `overflowFailed` / `overflowEmpty` / `overflowLastError`（非规范超限文案的插件兜底压缩），并改用带退避重试的调用。`agent/created` 时立刻给该 agent 可见的引擎装上分块摘要补丁，所以新进程里**直接输入 `/compact`**（不经过 pre-step）也有分块兜底。
 
 
 ### 开关与阈值
 
-- `autoCompact`：分级自动压缩总开关，**默认关闭**。在「设置 → 插件 → 已安装 → 会话增强 → 自动压缩」里切换，volatile（保存后热更新，不需要重启）。**关闭 = 交还官方自动压缩**（官方 80% 兜底照常工作），不是「什么都不压」。
-- `pruneRatio`（默认 `0.6`）/ `compactRatio`（默认 `0.8`）：两级阈值，volatile；设置页只提供开关，比例走 profile 补丁：
+- `autoCompact`：分级自动压缩总开关，**默认关闭**。在「设置 → 插件 → 已安装 → 会话增强 → 自动压缩」里切换，volatile（保存后热更新，不需要重启）。**关闭 = 交还官方自动压缩**（官方按自身默认 `thresholdRatio` 0.9、`headroomTokens` 32768、`maxPressureFailures` 3 工作），不是「什么都不压」。
+- `pruneRatio`（默认 `0.6`）/ `compactRatio`（默认 `0.8`）：两级阈值（占模型窗口；插件自有默认、显式覆盖，官方默认 `thresholdRatio` 是 0.9），volatile；设置页只提供开关，比例走 profile 补丁：
 
 ```yaml
 - id: dsh-session-enhance
@@ -418,13 +414,13 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 | `pressure` + 开关**开** + 官方监听调用 | 返回 `null`（插件独占，避免同一窗口压两次） |
 | `pressure` + 开关**开** + 本插件调用 | 放行 |
 
-为什么需要这一层：web 形态下压缩实例在 preset 的隔离组里（`isolate: { compaction, toolResultPruner }`），profile patch 的 id 定向覆盖打不到它——运行期仲裁是唯一可靠的方式。L3 是**被动安全网**，与 `autoCompact` 开关无关，每轮最多一次。
+为什么需要这一层：web 形态下压缩实例在 preset 的隔离组里（`isolate: { compaction, toolResultPruner }`），profile patch 的 id 定向覆盖打不到它——运行期仲裁是唯一可靠的方式。L3 的规范溢出恢复由官方 `compaction-basic` 负责（`maxOverflowRetries` 默认 1、降额 `max-tokens` 同样重试）；本插件的超限文案瘦身兜底与 `autoCompact` 开关无关，每 agent 一次且 `aborted` 不重试。
 
 ### 前置条件：官方压缩栈
 
 手动 / 自动压缩都依赖官方压缩栈。请在 profile 里启用：
 
-- `@deepseek-ai/dsh-compaction-basic`：提供 `ctx.compaction` 服务，并在压力达到阈值时**自动压缩**（默认 `thresholdRatio: 0.8`）——这是避免 `CONTEXT_WINDOW_EXCEEDED` 的兜底；
+- `@deepseek-ai/dsh-compaction-basic`：提供 `ctx.compaction` 服务，并在压力达到阈值时**自动压缩**（rc.1 默认：`thresholdRatio: 0.9`、`headroomTokens: 32768`、`maxTokens` 显式配置否则跟随显式 headroom 否则 65536、`minSummaryTokens: min(16384, maxTokens)`、`retainTail: false`、`quoteRatio: 0.16` / `quoteTokens: 32768`、`maxPressureFailures: 3`、`maxOverflowRetries: 1`）——这是避免 `CONTEXT_WINDOW_EXCEEDED` 的兜底，本身也在 `agent/request-finish` 上做溢出恢复；
 - 可选 `@deepseek-ai/dsh-command-compact`：额外的 `/compact` 打字入口；
 - 可选 `@deepseek-ai/dsh-compaction-tool-result-pruner`：压缩时先修剪超大工具输出（L1 的批量修剪也复用它，没挂载时 L1 自动跳过、L2 仍可摘要）。
 
@@ -435,10 +431,10 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 - **没有「Snip 历史剪除」**：DSH 表层只能「替换」不能「删除」；直接写事件会绕过 compaction seam，要自己复刻锁与工具配对，风险大于收益。
 - **没有单独的「上下文折叠」**：DSH 的 seam 只有「摘要替换」一种写操作；官方 `compactIfNeeded` 本身就是「摘要最旧范围 + 逐字保留近期尾部」。
 - **不阻塞请求**：DSH 没有「阻塞 API 调用」的 seam，所以预警只显示提示，不会拦下请求。
-- **摘要内容由官方决定**：官方单次路径的摘要提示词、保留比例与压缩后内容由 `compaction-basic` 负责（结构化 8 段检查点，保留文件路径、错误与用户原话）；分块兜底路径的段摘要由本插件生成，但最终 checkpoint 仍由官方 summarizer 产出，格式与旁注惯例不变。
+- **摘要内容由官方决定**：官方单次路径的摘要提示词、保留比例与压缩后内容由 `compaction-basic` 负责（`<compacted-summary>` 检查点，rc.1 可按 `quote*` 设置附带 `<recent-messages>` 近期对话记录）；分块兜底路径的段摘要由本插件生成，但最终 checkpoint 仍由官方 summarizer 产出，格式与旁注惯例不变。
 - **分块兜底会放弃前缀缓存**：它只在「单次摘要必然/已经超窗」时才启动，代价是多次模型调用与整段重新计费；正常压缩仍复用同一前缀的缓存。
 - **极端会话仍可能失败**：系统提示词 + 工具 schema 本身就超过窗口、或整段内容无法再切分时，分块也救不了——此时按原样报错，不写半截摘要。
-- **不改变提供方的重试策略**：若某个 provider 配了 `retryPolicy: { mode: always }`，确定性失败（含超限）在压缩失败后仍会被它反复重试。本插件只能在压缩成功时抢先返回重试；要避免空转，应把该 provider 的策略改为 `normal`，或不要在 `always` 模式下长时间挂着失败轮次。
+- **不改变提供方的重试策略**：若某个 provider 配了 `retryPolicy: { mode: always }`，确定性失败（含超限）在压缩失败后仍会被它反复重试；rc.1 的 `llm-retry` 在 `always` 模式会先询问下游恢复并接受 `retry` 决定（官方压缩成功或插件兜底成功的那次重试优先），失败时仍由 provider 策略决定后续重试。要避免空转，应把该 provider 的策略改为 `normal`，或不要在 `always` 模式下长时间挂着失败轮次。
 
 ## 超时配置（流式首字节 / 静默）
 
@@ -534,8 +530,8 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `autoCompact` | `false` | 分级自动压缩总开关（volatile，保存后热更新） |
-| `pruneRatio` | `0.6` | L1 微压缩阈值（占有效窗口） |
-| `compactRatio` | `0.8` | L2 深度压缩阈值 |
+| `pruneRatio` | `0.6` | L1 微压缩阈值（占模型窗口；插件默认） |
+| `compactRatio` | `0.8` | L2 深度压缩阈值（占模型窗口；插件默认，官方默认 0.9） |
 
 主行设置页只保留自动压缩开关。
 

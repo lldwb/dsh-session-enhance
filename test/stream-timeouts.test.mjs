@@ -847,7 +847,11 @@ test('「超时配置」独立行配置卡片显示两个数值字段，写回�
     sectionNodes.find((node) => node.props?.['data-settings-section'] === 'timeouts'),
     '区块必须带 data-settings-section="timeouts"',
   );
-  assert.ok(sectionNodes.some((node) => node.props?.children === 'settings.timeoutsTitle'));
+  assert.equal(
+    sectionNodes.some((node) => node.props?.children === 'settings.timeoutsTitle'),
+    false,
+    '行配置页已有组件标题，卡片内不再重复标题',
+  );
   const labels = sectionNodes.map((node) => node.props?.label).filter((label) => typeof label === 'string');
   assert.ok(labels.includes('settings.firstByteTimeout'), '应渲染「流式首字节超时」字段');
   assert.ok(labels.includes('settings.idleTimeout'), '应渲染「流式静默超时」字段');
@@ -881,7 +885,6 @@ test('静态门禁：超时字段文案、范围 0-600、默认 120/180 与独�
   assert.match(source, /dsh-session-enhance-timeout/);
   assert.match(source, /plugins\.row\.config/);
   assert.match(source, /TimeoutSettingsCardController/);
-  assert.match(source, /settings\.timeoutsTitle/);
   assert.match(source, /超时配置/);
   assert.match(source, /等待首个数据块的最大时间，范围 0-600 秒，默认 120 秒，填 0 禁用/);
   assert.match(source, /数据块之间的最大间隔，范围 0-600 秒，默认 180 秒，填 0 禁用（防止中途卡住）/);

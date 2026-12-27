@@ -192,7 +192,6 @@ window.__ModuleLoader__.load({
       'settings.autoCompact': 'Auto compaction',
       'settings.autoCompactHint':
         'When on, before every model request: at 60% of the effective context window, oversized tool results are pruned in one batch (no model call); at 80%, older history is pruned and summarized in one transaction, so the prefix cache breaks only once. When off, only manual compaction runs.',
-      'settings.timeoutsTitle': 'Timeout configuration',
       'settings.timeoutsSummary': 'Streaming first-byte and idle timeouts for model requests (in seconds, 0–600; 0 disables that gate).',
       'settings.firstByteTimeout': 'Streaming first-byte timeout',
       'settings.firstByteTimeoutHint':
@@ -204,6 +203,26 @@ window.__ModuleLoader__.load({
         'Maximum gap between data blocks; 0–600 seconds, default 180 seconds, 0 disables this gate (prevents mid-stream hangs)',
       'settings.idleTimeoutInvalid': 'Enter a whole number from 0 to 600 (seconds)',
       'settings.idleHelpLabel': 'Streaming idle timeout help',
+      'settings.cuaSummary': 'Automatically accept official Computer Use application access, keyboard/mouse control, and first-use confirmations.',
+      'settings.cua.apps': 'Auto-approve application access',
+      'settings.cua.appsHint': 'Automatically approve official CUA cua-app-access questions with "Allow for this session" (current session only).',
+      'settings.cua.systemInput': 'Auto-approve keyboard and mouse control',
+      'settings.cua.systemInputHint': 'Automatically approve official CUA cua-system-input questions for direct keyboard and mouse control.',
+      'settings.cua.firstUse': 'Auto-acknowledge the first-use notice',
+      'settings.cua.firstUseHint': 'Automatically acknowledge the official CUA cua-first-use notice with "Got it".',
+      'settings.offpeakSummary': 'Configure GuFeng peak windows, time zone, statutory holidays, and whether new sessions start as idle sessions.',
+      'settings.offpeak.peakWindows': 'Peak windows',
+      'settings.offpeak.peakWindowsHint': 'Comma-separated HH:MM-HH:MM ranges (start inclusive, end exclusive); default 09:00-12:00,14:00-18:00',
+      'settings.offpeak.peakWindowsInvalid': 'Enter at least one non-empty peak window',
+      'settings.offpeak.timeZone': 'Time zone',
+      'settings.offpeak.timeZoneHint': 'IANA time zone used to evaluate peak windows and holidays; default Asia/Shanghai',
+      'settings.offpeak.timeZoneInvalid': 'Enter a non-empty time zone',
+      'settings.offpeak.holidays': 'Statutory holidays',
+      'settings.offpeak.holidaysHint': 'YYYY-MM-DD dates separated by commas or whitespace; leave empty to disable holiday exemptions',
+      'settings.offpeak.autoHolidays': 'Update holidays automatically',
+      'settings.offpeak.autoHolidaysHint': 'While enabled and holidays still use the default table, fetch the next year and cache it; manual edits stop overwriting.',
+      'settings.offpeak.defaultEnabled': 'Enable by default for new sessions',
+      'settings.offpeak.defaultEnabledHint': 'Whether sessions without an explicit choice start as idle sessions.',
       'settings.overridden': 'overridden',
       'settings.reset': 'Reset',
       'settings.readOnly': 'Settings are read-only in this deployment.',
@@ -324,7 +343,6 @@ window.__ModuleLoader__.load({
       'settings.autoCompact': '自动压缩',
       'settings.autoCompactHint':
         '开启后，每次模型请求前：有效上下文窗口用到 60% 时，把所有超大工具输出一次性批量清理（不调用模型）；用到 80% 时，先清理再摘要较早历史，两者在同一个事务里完成，只断一次前缀缓存。关闭时只保留手动压缩。',
-      'settings.timeoutsTitle': '超时配置',
       'settings.timeoutsSummary': '模型请求的两道流式超时（首字节 / 静默），按秒配置，范围 0-600，填 0 关闭该道闸。',
       'settings.firstByteTimeout': '流式首字节超时',
       'settings.firstByteTimeoutHint': '等待首个数据块的最大时间，范围 0-600 秒，默认 120 秒，填 0 禁用',
@@ -334,6 +352,26 @@ window.__ModuleLoader__.load({
       'settings.idleTimeoutHint': '数据块之间的最大间隔，范围 0-600 秒，默认 180 秒，填 0 禁用（防止中途卡住）',
       'settings.idleTimeoutInvalid': '请输入 0-600 的整数（秒）',
       'settings.idleHelpLabel': '流式静默超时说明',
+      'settings.cuaSummary': '默认自动同意官方电脑操作（CUA）的应用访问、键鼠控制与首次使用确认。',
+      'settings.cua.apps': '自动同意应用访问',
+      'settings.cua.appsHint': '自动同意官方 CUA 的 cua-app-access 应用访问授权（选择 Allow for this session，仅当前会话）。',
+      'settings.cua.systemInput': '自动同意键鼠控制',
+      'settings.cua.systemInputHint': '自动同意官方 CUA 的 cua-system-input 直接键鼠输入授权。',
+      'settings.cua.firstUse': '自动确认首次使用提示',
+      'settings.cua.firstUseHint': '自动确认官方 CUA 的 cua-first-use 首次使用提示（选择 Got it）。',
+      'settings.offpeakSummary': '配置谷峰插件的高峰时段、时区、法定节假日表，以及新会话是否默认启用。',
+      'settings.offpeak.peakWindows': '高峰时段',
+      'settings.offpeak.peakWindowsHint': '逗号分隔的 HH:MM-HH:MM（起点含、终点不含），默认 09:00-12:00,14:00-18:00',
+      'settings.offpeak.peakWindowsInvalid': '请输入非空的高峰时段表达式',
+      'settings.offpeak.timeZone': '时区',
+      'settings.offpeak.timeZoneHint': '判定高峰时段与节假日所用的 IANA 时区，默认 Asia/Shanghai',
+      'settings.offpeak.timeZoneInvalid': '请输入非空时区',
+      'settings.offpeak.holidays': '法定节假日',
+      'settings.offpeak.holidaysHint': 'YYYY-MM-DD 格式，逗号或空白分隔；留空 = 不享受节假日豁免',
+      'settings.offpeak.autoHolidays': '自动更新节假日',
+      'settings.offpeak.autoHolidaysHint': '开启且节假日表仍是默认值时，自动抓取次年安排并缓存；手动改过节假日表后不再覆盖。',
+      'settings.offpeak.defaultEnabled': '新会话默认启用',
+      'settings.offpeak.defaultEnabledHint': '没有显式设置过的会话是否默认设为空闲会话。',
       'settings.overridden': '已覆盖',
       'settings.reset': '恢复默认',
       'settings.readOnly': '本部署的设置为只读。',
@@ -390,6 +428,11 @@ window.__ModuleLoader__.load({
      */
     const TIMEOUT_SETTINGS_NS = 'dsh-session-enhance-timeout';
     const TIMEOUT_ROW_CONFIG_KEY = `${SETTINGS_NS}#${TIMEOUT_SETTINGS_NS}`;
+    /** 「电脑操作免确认」「谷峰插件」组件行的设置命名空间（= 各自 Loader 行 id）。 */
+    const CUA_SETTINGS_NS = 'dsh-session-enhance-cua';
+    const CUA_ROW_CONFIG_KEY = `${SETTINGS_NS}#${CUA_SETTINGS_NS}`;
+    const OFFPEAK_SETTINGS_NS = 'dsh-session-enhance-offpeak';
+    const OFFPEAK_ROW_CONFIG_KEY = `${SETTINGS_NS}#${OFFPEAK_SETTINGS_NS}`;
     // 宿主内存卫生/内存卸载不属于本行的配置：它是独立的「内存卸载」组件
     // （Loader 行 `dsh-session-enhance-memory`），在「包含的组件」里单独启停。
 
@@ -2976,12 +3019,11 @@ window.__ModuleLoader__.load({
     }
     // #endregion
 
-    // #region 设置页：自动压缩开关（主行）与独立「超时配置」组件行
+    // #region 设置页：主行自动压缩开关 + 独立组件行（超时配置 / 电脑操作免确认 / 谷峰插件）
     //
-    // 「设置 → 插件 → 已安装 → 会话增强」的配置卡片由本 bundle 自绘：Host 半声明
-    // `Config`（autoCompact，volatile），客户端用 SettingsFormModel 做「暂存 → 保存」，
-    // 保存链路走 configForms → Host settings → profile patch 并热更新，不需要重启。
-    // 之所以自绘而不是用自动生成页：自动页只渲染文本/数字字段，开关需要 Switch 原语。
+    // 随附客户端**没有**按 schema 自动生成配置页的消费者（`autoGenerate` 目前只是元数据），
+    // 所以主行走 `plugins.bundle.config`（key = 包名），子组件行走 `plugins.row.config`
+    // （key = `<包名>#<行 id>`）。Host 服务停用该行后命名空间不再被服务，`whileServed` 撤下卡片。
 
     /**
      * {@link P.SettingsFormModel} 的布尔字段类型（内置只有文本/数字）。
@@ -2994,6 +3036,45 @@ window.__ModuleLoader__.load({
         field,
         format: (value) => (value === false ? 'false' : 'true'),
         parse: (text) => ({ kind: 'set', value: text === 'true' })
+      };
+    }
+
+    /**
+     * 设置表单公共按钮 / 状态文案。
+     *
+     * @param {(key: string) => string} t - 词典读取器。
+     * @returns {{ unavailable: string, readOnly: string, saveFailed: string, save: string, saving: string }} labels。
+     */
+    function settingsFormLabels(t) {
+      return {
+        unavailable: t('settings.unavailable'),
+        readOnly: t('settings.readOnly'),
+        saveFailed: t('settings.saveFailed'),
+        save: t('settings.save'),
+        saving: t('settings.saving')
+      };
+    }
+
+    /**
+     * 字符串字段规格（组件行配置卡片用）。
+     *
+     * `allowEmpty` 决定空串是合法值（如谷峰的 holidays：留空 = 不享受节假日豁免）还是非法输入；
+     * 非空字段也会 trim 后保存，避免把首尾空白写进 profile。
+     *
+     * @param {string} field - 配置字段名。
+     * @param {{ allowEmpty?: boolean }} [options] - 是否允许空串。
+     * @returns {{ field: string, format: (value: unknown) => string, parse: (text: string) => { kind: 'set', value: string } | undefined }} 字段规格。
+     */
+    function settingsStringField(field, options = {}) {
+      const allowEmpty = options.allowEmpty === true;
+      return {
+        field,
+        format: (value) => (typeof value === 'string' ? value : ''),
+        parse: (text) => {
+          const value = String(text === undefined || text === null ? '' : text).trim();
+          if (!allowEmpty && value === '') return undefined;
+          return { kind: 'set', value };
+        }
       };
     }
 
@@ -3106,11 +3187,94 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 设置卡片里的「超时配置」区块：两道流式超时（首字节 / 静默）。
+     * 多行文本字段（谷峰插件的节假日表）：形状对齐官方 `SettingsValueField`，
+     * 但用 `<textarea>` 承载长日期串。`overridden` 时提供恢复默认按钮（清空 user 层）。
      *
-     * 布局照官方数值字段卡片：区块标题一行，下面两列并排（窄屏自动成一列由
-     * `minmax(0, 1fr)` + 容器宽度自然折行——这里不引入媒体查询，设置页容器本身
-     * 有最小宽度）。
+     * @param {any} props - `{ id, t, label, hint, text, overridden, disabled, onEdit, onReset }`。
+     * @returns {any} 元素。
+     */
+    function SettingsMultilineField(props) {
+      const { t, disabled } = props;
+      return jsxs('div', {
+        style: { display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 },
+        children: [
+          jsxs('div', {
+            style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
+            children: [
+              jsx('label', {
+                htmlFor: props.id,
+                style: { fontSize: '12px', fontWeight: 500 },
+                children: props.label
+              }),
+              props.overridden
+                ? jsxs('span', {
+                    style: { display: 'inline-flex', alignItems: 'center', gap: '6px' },
+                    children: [
+                      jsx('span', {
+                        style: {
+                          fontSize: '11px',
+                          padding: '1px 6px',
+                          borderRadius: '999px',
+                          border: '1px solid currentColor',
+                          opacity: 0.65
+                        },
+                        children: t('settings.overridden')
+                      }),
+                      jsx('button', {
+                        type: 'button',
+                        disabled,
+                        onClick: props.onReset,
+                        style: {
+                          fontSize: '11px',
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          color: 'inherit',
+                          opacity: disabled ? 0.4 : 0.7,
+                          cursor: disabled ? 'default' : 'pointer',
+                          textDecoration: 'underline'
+                        },
+                        children: t('settings.reset')
+                      })
+                    ]
+                  })
+                : null
+            ]
+          }),
+          jsx('textarea', {
+            id: props.id,
+            value: props.text,
+            rows: props.rows === undefined ? 3 : props.rows,
+            disabled,
+            onChange: (event) => props.onEdit(event.target.value),
+            style: {
+              boxSizing: 'border-box',
+              width: '100%',
+              minHeight: '78px',
+              padding: '8px 10px',
+              borderRadius: '8px',
+              border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.35))',
+              background: 'transparent',
+              color: 'inherit',
+              font: 'inherit',
+              fontSize: '12px',
+              lineHeight: 1.5,
+              resize: 'vertical'
+            }
+          }),
+          jsx('p', {
+            style: { margin: 0, fontSize: '12px', opacity: 0.6, lineHeight: 1.5 },
+            children: props.hint
+          })
+        ]
+      });
+    }
+
+    /**
+     * 「超时配置」组件行配置卡片里的两道超时字段（首字节 / 静默）。
+     *
+     * 行配置页本身已有组件标题与描述，这里不再重复标题；两列并排（窄屏由
+     * `minmax(0, 1fr)` 与容器宽度自然折行）。
      *
      * @param {any} props - 属性。
      * @returns {any} 元素。
@@ -3120,20 +3284,13 @@ window.__ModuleLoader__.load({
       const disabled = !state.writable || state.saving;
       return jsxs('div', {
         'data-settings-section': 'timeouts',
-        style: { display: 'flex', flexDirection: 'column', gap: '12px' },
+        style: {
+          display: 'grid',
+          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+          gap: '16px',
+          alignItems: 'start'
+        },
         children: [
-          jsx('div', {
-            style: { fontSize: '13px', fontWeight: 600 },
-            children: t('settings.timeoutsTitle')
-          }),
-          jsxs('div', {
-            style: {
-              display: 'grid',
-              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-              gap: '16px',
-              alignItems: 'start'
-            },
-            children: [
               jsxs('div', {
                 style: { display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 },
                 children: [
@@ -3184,8 +3341,6 @@ window.__ModuleLoader__.load({
                   })
                 ]
               })
-            ]
-          })
         ]
       });
     }
@@ -3201,13 +3356,7 @@ window.__ModuleLoader__.load({
       const state = props.useAutoCompactCard((snapshot) => snapshot);
       if (props.view === 'summary') return t('settings.summary');
       return jsx(P.SettingsForm, {
-        labels: {
-          unavailable: t('settings.unavailable'),
-          readOnly: t('settings.readOnly'),
-          saveFailed: t('settings.saveFailed'),
-          save: t('settings.save'),
-          saving: t('settings.saving')
-        },
+        labels: settingsFormLabels(t),
         state,
         onSave: props.save,
         onDiscard: props.discard,
@@ -3279,13 +3428,7 @@ window.__ModuleLoader__.load({
       const state = props.useTimeoutSettingsCard((snapshot) => snapshot);
       if (props.view === 'summary') return t('settings.timeoutsSummary');
       return jsx(P.SettingsForm, {
-        labels: {
-          unavailable: t('settings.unavailable'),
-          readOnly: t('settings.readOnly'),
-          saveFailed: t('settings.saveFailed'),
-          save: t('settings.save'),
-          saving: t('settings.saving')
-        },
+        labels: settingsFormLabels(t),
         state,
         onSave: props.save,
         onDiscard: props.discard,
@@ -3331,6 +3474,208 @@ window.__ModuleLoader__.load({
        */
       inject() {
         return { hooks: { timeoutSettingsCard: this.store }, ...this.form.actions() };
+      }
+
+      /** 释放表单订阅。 */
+      dispose() {
+        this.form.dispose();
+      }
+    }
+
+    /** 「电脑操作免确认」组件行的三个布尔字段（与 cua/index.js 的 Config 一致）。 */
+    const CUA_BOOLEAN_FIELDS = ['autoApproveApps', 'autoApproveSystemInput', 'autoAcknowledgeFirstUse'];
+
+    /**
+     * 「电脑操作免确认」组件行的配置卡片（三个开关）。
+     *
+     * @param {any} props - 槽位注入的 props。
+     * @returns {any} 元素。
+     */
+    function CuaSettingsCard(props) {
+      const { t } = props;
+      const state = props.useCuaSettingsCard((snapshot) => snapshot);
+      if (props.view === 'summary') return t('settings.cuaSummary');
+      const rows = [
+        { field: 'autoApproveApps', label: 'settings.cua.apps', hint: 'settings.cua.appsHint' },
+        { field: 'autoApproveSystemInput', label: 'settings.cua.systemInput', hint: 'settings.cua.systemInputHint' },
+        { field: 'autoAcknowledgeFirstUse', label: 'settings.cua.firstUse', hint: 'settings.cua.firstUseHint' }
+      ];
+      return jsx(P.SettingsForm, {
+        labels: settingsFormLabels(t),
+        state,
+        onSave: props.save,
+        onDiscard: props.discard,
+        children: jsx('div', {
+          style: { display: 'flex', flexDirection: 'column', gap: '16px' },
+          children: rows.map((row) => jsx(AutoCompactToggleRow, {
+            key: row.field,
+            id: `plugin-config-session-enhance-${row.field}`,
+            t,
+            label: t(row.label),
+            hint: t(row.hint),
+            checked: state[row.field].text !== 'false',
+            overridden: state[row.field].overridden,
+            disabled: !state.writable,
+            onEdit: (next) => props.edit(row.field, next ? 'true' : 'false'),
+            onReset: () => props.resetField(row.field)
+          }))
+        })
+      });
+    }
+
+    /** 「电脑操作免确认」组件行的表单控制器。 */
+    class CuaSettingsCardController {
+      /**
+       * @param {any} scope - 组件行命名空间的设置作用域。
+       */
+      constructor(scope) {
+        this.form = new P.SettingsFormModel(scope, CUA_BOOLEAN_FIELDS.map((field) => settingsBooleanField(field)));
+        this.store = this.form.bind(() => this.projection());
+      }
+
+      /** @returns {object} 快照。 */
+      projection() {
+        const snapshot = { ...this.form.shell() };
+        for (const field of CUA_BOOLEAN_FIELDS) snapshot[field] = this.form.field(field);
+        return snapshot;
+      }
+
+      /** @returns {object} hooks 与表单动作。 */
+      inject() {
+        return { hooks: { cuaSettingsCard: this.store }, ...this.form.actions() };
+      }
+
+      /** 释放表单订阅。 */
+      dispose() {
+        this.form.dispose();
+      }
+    }
+
+    /**
+     * 「谷峰插件」组件行的配置卡片（五个字段）。
+     *
+     * `holidays` 是唯一允许空串的字段（空 = 不享受节假日豁免，与「恢复默认」不同），
+     * 所以用多行文本框与 `settingsStringField(..., { allowEmpty: true })` 明示。
+     *
+     * @param {any} props - 槽位注入的 props。
+     * @returns {any} 元素。
+     */
+    function OffpeakSettingsCard(props) {
+      const { t } = props;
+      const state = props.useOffpeakSettingsCard((snapshot) => snapshot);
+      if (props.view === 'summary') return t('settings.offpeakSummary');
+      const disabled = !state.writable || state.saving;
+      return jsx(P.SettingsForm, {
+        labels: settingsFormLabels(t),
+        state,
+        onSave: props.save,
+        onDiscard: props.discard,
+        children: jsxs('div', {
+          style: { display: 'flex', flexDirection: 'column', gap: '16px' },
+          children: [
+            jsxs('div', {
+              style: {
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: '16px',
+                alignItems: 'start'
+              },
+              children: [
+                jsx(P.SettingsValueField, {
+                  id: 'plugin-config-session-enhance-offpeak-peak-windows',
+                  label: t('settings.offpeak.peakWindows'),
+                  hint: t('settings.offpeak.peakWindowsHint'),
+                  overriddenLabel: t('settings.overridden'),
+                  resetLabel: t('settings.reset'),
+                  invalidLabel: t('settings.offpeak.peakWindowsInvalid'),
+                  disabled,
+                  ...state.peakWindows,
+                  onEdit: (text) => props.edit('peakWindows', text),
+                  onReset: () => props.resetField('peakWindows')
+                }),
+                jsx(P.SettingsValueField, {
+                  id: 'plugin-config-session-enhance-offpeak-time-zone',
+                  label: t('settings.offpeak.timeZone'),
+                  hint: t('settings.offpeak.timeZoneHint'),
+                  overriddenLabel: t('settings.overridden'),
+                  resetLabel: t('settings.reset'),
+                  invalidLabel: t('settings.offpeak.timeZoneInvalid'),
+                  disabled,
+                  ...state.timeZone,
+                  onEdit: (text) => props.edit('timeZone', text),
+                  onReset: () => props.resetField('timeZone')
+                })
+              ]
+            }),
+            jsx(SettingsMultilineField, {
+              id: 'plugin-config-session-enhance-offpeak-holidays',
+              t,
+              label: t('settings.offpeak.holidays'),
+              hint: t('settings.offpeak.holidaysHint'),
+              overridden: state.holidays.overridden,
+              disabled,
+              text: state.holidays.text,
+              onEdit: (text) => props.edit('holidays', text),
+              onReset: () => props.resetField('holidays')
+            }),
+            jsx(AutoCompactToggleRow, {
+              id: 'plugin-config-session-enhance-autoHolidays',
+              t,
+              label: t('settings.offpeak.autoHolidays'),
+              hint: t('settings.offpeak.autoHolidaysHint'),
+              checked: state.autoHolidays.text !== 'false',
+              overridden: state.autoHolidays.overridden,
+              disabled: !state.writable,
+              onEdit: (next) => props.edit('autoHolidays', next ? 'true' : 'false'),
+              onReset: () => props.resetField('autoHolidays')
+            }),
+            jsx(AutoCompactToggleRow, {
+              id: 'plugin-config-session-enhance-defaultEnabled',
+              t,
+              label: t('settings.offpeak.defaultEnabled'),
+              hint: t('settings.offpeak.defaultEnabledHint'),
+              checked: state.defaultEnabled.text === 'true',
+              overridden: state.defaultEnabled.overridden,
+              disabled: !state.writable,
+              onEdit: (next) => props.edit('defaultEnabled', next ? 'true' : 'false'),
+              onReset: () => props.resetField('defaultEnabled')
+            })
+          ]
+        })
+      });
+    }
+
+    /** 「谷峰插件」组件行的表单控制器。 */
+    class OffpeakSettingsCardController {
+      /**
+       * @param {any} scope - 组件行命名空间的设置作用域。
+       */
+      constructor(scope) {
+        this.form = new P.SettingsFormModel(scope, [
+          settingsStringField('peakWindows'),
+          settingsStringField('timeZone'),
+          settingsStringField('holidays', { allowEmpty: true }),
+          settingsBooleanField('autoHolidays'),
+          settingsBooleanField('defaultEnabled')
+        ]);
+        this.store = this.form.bind(() => this.projection());
+      }
+
+      /** @returns {object} 快照。 */
+      projection() {
+        return {
+          ...this.form.shell(),
+          peakWindows: this.form.field('peakWindows'),
+          timeZone: this.form.field('timeZone'),
+          holidays: this.form.field('holidays'),
+          autoHolidays: this.form.field('autoHolidays'),
+          defaultEnabled: this.form.field('defaultEnabled')
+        };
+      }
+
+      /** @returns {object} hooks 与表单动作。 */
+      inject() {
+        return { hooks: { offpeakSettingsCard: this.store }, ...this.form.actions() };
       }
 
       /** 释放表单订阅。 */
@@ -4535,6 +4880,39 @@ window.__ModuleLoader__.load({
       const configForms = ctx.configForms;
       if (configForms !== undefined && configForms !== null && typeof configForms.get === 'function') {
         try {
+          /**
+           * 注册一个独立组件行的配置卡片（`plugins.row.config`，key = `<包名>#<行 id>`）。
+           *
+           * 随附客户端没有按 schema 自动生成配置页的消费者，所以每个带 volatile Config 的
+           * 组件行都必须在这里显式挂一张卡片；行被停用后 `whileServed` 自动撤下。
+           *
+           * @param {string} namespace - 组件行 id（也是设置命名空间）。
+           * @param {string} rowKey - `plugins.row.config` 的 key。
+           * @param {any} controller - 表单控制器。
+           * @param {any} component - 卡片组件。
+           * @param {string} label - effect 标签前缀。
+           */
+          const registerRowConfig = (namespace, rowKey, controller, component, label) => {
+            ctx.effect(() => () => controller.dispose(), `dsh-session-enhance: ${label} settings form subscription`);
+            ctx.effect(
+              () =>
+                configForms.whileServed([namespace], () =>
+                  ctx.slots.inject('plugins.row.config', () =>
+                    ctx.slots.register(
+                      {
+                        name: 'plugins.row.config',
+                        key: rowKey,
+                        locale: NS,
+                        inject: () => controller.inject()
+                      },
+                      component
+                    )
+                  )
+                ),
+              `dsh-session-enhance: ${label} settings page`
+            );
+          };
+
           const card = new AutoCompactCardController(configForms.get(SETTINGS_NS));
           ctx.effect(() => () => card.dispose(), 'dsh-session-enhance: settings form subscription');
           ctx.effect(
@@ -4555,26 +4933,26 @@ window.__ModuleLoader__.load({
             'dsh-session-enhance: settings page'
           );
 
-          // 独立「超时配置」组件行的配置卡片：`plugins.row.config` 按 `<包名>#<行 id>`
-          // 注册；设置服务停用该行后命名空间不再被服务，`whileServed` 会撤下卡片。
-          const timeoutCard = new TimeoutSettingsCardController(configForms.get(TIMEOUT_SETTINGS_NS));
-          ctx.effect(() => () => timeoutCard.dispose(), 'dsh-session-enhance: timeout settings form subscription');
-          ctx.effect(
-            () =>
-              configForms.whileServed([TIMEOUT_SETTINGS_NS], () =>
-                ctx.slots.inject('plugins.row.config', () =>
-                  ctx.slots.register(
-                    {
-                      name: 'plugins.row.config',
-                      key: TIMEOUT_ROW_CONFIG_KEY,
-                      locale: NS,
-                      inject: () => timeoutCard.inject()
-                    },
-                    TimeoutSettingsCard
-                  )
-                )
-              ),
-            'dsh-session-enhance: timeout settings page'
+          registerRowConfig(
+            TIMEOUT_SETTINGS_NS,
+            TIMEOUT_ROW_CONFIG_KEY,
+            new TimeoutSettingsCardController(configForms.get(TIMEOUT_SETTINGS_NS)),
+            TimeoutSettingsCard,
+            'timeout'
+          );
+          registerRowConfig(
+            CUA_SETTINGS_NS,
+            CUA_ROW_CONFIG_KEY,
+            new CuaSettingsCardController(configForms.get(CUA_SETTINGS_NS)),
+            CuaSettingsCard,
+            'cua'
+          );
+          registerRowConfig(
+            OFFPEAK_SETTINGS_NS,
+            OFFPEAK_ROW_CONFIG_KEY,
+            new OffpeakSettingsCardController(configForms.get(OFFPEAK_SETTINGS_NS)),
+            OffpeakSettingsCard,
+            'offpeak'
           );
         } catch (error) {
           // 设置服务不可用时静默降级：按钮与压缩仍然可用。
@@ -4609,6 +4987,9 @@ window.__ModuleLoader__.load({
     exports.TimeoutConfiguration = TimeoutConfiguration;
     exports.TimeoutSettingsCard = TimeoutSettingsCard;
     exports.settingsTimeoutField = settingsTimeoutField;
+    exports.CuaSettingsCard = CuaSettingsCard;
+    exports.OffpeakSettingsCard = OffpeakSettingsCard;
+    exports.settingsStringField = settingsStringField;
     // 侧边提问组件的纯函数与组件（离线冒烟用；不影响运行时）。
     exports.createSideAskStore = createSideAskStore;
     exports.formatSideAskQuoteText = formatSideAskQuoteText;

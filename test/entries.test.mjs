@@ -243,6 +243,50 @@ test('会话增强行声明 autoCompact 设置：volatile、默认关闭，并�
   assert.deepEqual(calls[0].presentation, { auto: false });
 });
 
+test('主行摘要 effort 包装等待 llm 服务：晚到时经 ctx.inject(["llm"]) 安装，不永久 no-op', () => {
+  const base = { stream() { return []; } };
+  const injections = [];
+  const disposers = [];
+  const ctx = {
+    fiber: { config: undefined },
+    get: () => undefined,
+    tools: { register: () => () => {} },
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
+    on: () => () => {},
+    inject(deps, callback) {
+      injections.push({ deps, callback });
+      return () => {};
+    },
+    logger: { info() {}, debug() {}, warn() {} },
+  };
+  copyEntry.apply(ctx, new copyEntry.Config({}));
+  assert.notEqual(base.stream.name, 'streamWithCompactionEffort', 'llm 未就绪前不应包装（也不应静默判死）');
+
+  const llmInjection = injections.find((entry) => entry.deps.includes('llm'));
+  assert.ok(llmInjection, '主行应通过 ctx.inject(["llm"]) 等待 llm 服务');
+  const llmScope = {
+    get: (key) => (key === 'llm' ? base : undefined),
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
+    on: () => () => {},
+    logger: ctx.logger,
+  };
+  llmInjection.callback(llmScope);
+  assert.equal(base.stream.name, 'streamWithCompactionEffort', 'llm 就绪后应装上摘要 effort 包装');
+
+  for (const dispose of [...disposers].reverse()) {
+    try { dispose(); } catch { /* 清理阶段忽略 */ }
+  }
+  assert.notEqual(base.stream.name, 'streamWithCompactionEffort', '卸载后应还原官方 stream');
+});
+
 test('分享行只注册 session_share，并挂上两条路由（RPC 前缀 + 公开页）', async () => {
   const previousHome = process.env.DSH_HOME;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-session-enhance-entries-'));

@@ -201,10 +201,19 @@ export function apply(ctx, config) {
   // 1.41.7：先给 Host 的 llm 服务装上「压缩请求补 reasoningEffort」包装——官方单次摘要
   // 不经过我们的分块入口，只能在服务层覆盖（详见 lib/compact/summary-effort.mjs）。
   // 1.42.0：effort 改为可配置（默认 low），不再一律继承会话的 max。
-  installCompactionReasoningEffort(ctx, {
+  // 2.4.1：`llm` 服务可能晚于主行 apply 就绪（真实 Loader 启动顺序无保证）；
+  // 用可选注入等它就绪后再包装，而不是 apply 时一次性 `ctx.get('llm')` 后静默 no-op。
+  const installSummaryEffort = (targetCtx) => installCompactionReasoningEffort(targetCtx, {
     logger: ctx.logger,
     readEffort: () => readOption(config, 'summaryReasoningEffort', 'low'),
   });
+  if (typeof ctx.inject === 'function' && ctx.fiber !== undefined && ctx.fiber !== null) {
+    ctx.inject(['llm'], (llmCtx) => {
+      installSummaryEffort(llmCtx);
+    });
+  } else {
+    installSummaryEffort(ctx);
+  }
   // 2.4.0：模型请求两道流式超时已拆到独立组件「超时配置」。主行保留旧字段兼容桥：
   // 旧 profile 显式写在主行的两个值继续透传给超时组件（组件行显式配置优先）。
   const legacyTimeouts = () => ({

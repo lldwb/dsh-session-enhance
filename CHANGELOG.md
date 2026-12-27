@@ -3,6 +3,18 @@
 本插件的改动都记在这里；版本号遵循 `.` 分段语义（大版本 = 结构性/破坏性，中版本 = 新能力，
 小版本 = 修复与文档）。
 
+## 2.4.1 — 2026-12-28
+
+### 补丁：补齐「电脑操作免确认」「谷峰插件」的组件行配置页与复盘
+
+- **组件行配置页补齐**：DSH 随附客户端没有按 schema 自动生成配置页的消费者（`autoGenerate` 只是元数据），此前 `cua` / `offpeak` 行虽声明了 volatile `Config` 且 README 写了设置页可配置，插件页实际只有启用开关、没有「配置」入口。现在 `client.js` 为 `dsh-session-enhance#dsh-session-enhance-cua`、`dsh-session-enhance#dsh-session-enhance-offpeak` 注册 `plugins.row.config` 卡片（与 `timeout` 同一 `registerRowConfig` 路径），分别渲染 3 个开关与 5 个字段（`holidays` 用多行文本框且允许空串 = 不享受节假日豁免）；行停用后卡片随 `whileServed` 撤下。
+- **超时配置页清理**：移除行配置页内重复的「超时配置」标题（行页头已有组件标题），词典同步删除 `settings.timeoutsTitle`。
+- **主行摘要 effort 晚到 `llm` 修复**：`installCompactionReasoningEffort` 原在 `apply` 里一次 `ctx.get('llm')`，`llm` 服务晚到时静默 no-op（与 2.4.0 超时组件同类）；主行改为 `ctx.inject(['llm'], llmCtx => installCompactionReasoningEffort(llmCtx, ...))` 等就绪后安装并随作用域释放还原；`llm.stream` 非函数时显式 warn 而不是静默。
+- **新测试**：`test/row-config.test.mjs`（7 条）覆盖字符串字段规格、CUA / 谷峰卡片渲染与写回字段、`apply` 的 4 个命名空间与槽位 key、Host `Config` 字段 ↔ 客户端字符串防漏、en/zh 键集完整一致；`test/stream-timeouts.test.mjs` 更新卡片断言；`test/entries.test.mjs` 新增主行 `ctx.inject(['llm'])` 延迟安装/卸载还原用例。全量 **657/657 通过**。
+- **复盘与文档**：新增 `docs/retrospective-2.4.0.md`（可选服务晚到、组件行配置页无自动生成、`fiber.rawConfig` 空值语义、插件页选择器定位四个教训）；README 组件表 / 配置路径 / 开发注意同步；`cua`、`offpeak` locale 描述补充「配置」入口；构建戳 `2026-12-28.1`。
+- **联动规范**：devkit 1.34.0 新增 `check-plugin-components.mjs` 门禁（子组件行 volatile `Config` 必须有 `plugins.row.config` 注册）并把本轮的延迟注入、新鲜进程验收、row config 配方写入约定与技能参考。
+- **真实 Loader 回归（web 沙箱，已销毁）**：全新进程首次 `context/diag` 即为 `llmTimeouts.mode='adapter'`、`firstByteMs=120000`、`idleMs=180000`；bundle 详情 8 行运行中，`cua` / `offpeak` / `timeout` 三行均出现「配置」按钮；CUA 配置页 3 个开关（含默认值与说明），关闭 `autoApproveApps` 保存后 profile patch 写入 `autoApproveApps: false` 且 `context/diag.cuaAutoApprove.config.autoApproveApps=false` 热更新；谷峰配置页 5 字段（多行 `holidays` 文本框），清空 `holidays` 保存后 profile patch 写入 `holidays: ""`，`/dsh-session-enhance-offpeak/diag` 返回 `holidaysCount: 0`、`issues: []`（空串生效，不回落默认）；超时配置页只有一个「超时配置」标题，输入 `601` 时字段 `aria-invalid=true`、保存禁用并显示范围错误，保存 `250`/`0` 后 patch 写入 `250000`/`0`、`context/diag.llmTimeouts` 立即变 `mode='adapter'`、`firstByteMs=250000`、`idleMs=0`；停用 `timeout` 行后配置按钮消失且 `context/diag` 省略 `llmTimeouts`，重新启用后恢复配置按钮与 `mode='adapter'`/`250000`/`0`；停用 `offpeak` 行后其配置按钮消失。截图已人工查看（CUA 配置页、谷峰配置页）。
+
 ## 2.4.0 — 2026-12-27
 
 ### 新组件「超时配置」：从主行拆出模型请求两道流式超时并调整范围与默认值

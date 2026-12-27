@@ -24,9 +24,9 @@
 | 会话分享 | `dsh-session-enhance-share` | `dsh-session-enhance/share` | 标题栏分享按钮 + 工具 `session_share` + 免登录只读页 `/share/<token>` + RPC `/dsh-session-enhance` |
 | 中断重试 | `dsh-session-enhance-retry` | `dsh-session-enhance/retry` | 用户主动停止后 composer 右侧的「重试」按钮 + RPC `/dsh-session-enhance-retry`（pending / retry / diag） |
 | 侧边提问 | `dsh-session-enhance-sideask` | `dsh-session-enhance/sideask` | 右侧栏标签（页面型 + guide 卡片）、标题栏入口、选中文字后的「引用文本 / 侧边提问」合并弹层 + RPC `/dsh-session-enhance-sideask`（probe / create / setPreset / restore / forget） |
-| 谷峰插件 | `dsh-session-enhance-offpeak` | `dsh-session-enhance/offpeak` | 标题栏右上角的相位开关 + 新建会话页的开关 + Host 的 Agent hold 控制器 + RPC `/dsh-session-enhance-offpeak`（status / setEnabled / diag） |
+| 谷峰插件 | `dsh-session-enhance-offpeak` | `dsh-session-enhance/offpeak` | 标题栏右上角的相位开关 + 新建会话页的开关 + Host 的 Agent hold 控制器 + RPC `/dsh-session-enhance-offpeak`（status / setEnabled / diag）；五行配置通过该行「配置」入口编辑 |
 | 内存卸载 | `dsh-session-enhance-memory` | `dsh-session-enhance/memory` | 宿主内存卫生巡检：释放可重建缓存与存储域快照保留、按需压缩已写盘历史、大日志解码串行化、空闲普通会话卸载（卸载后补发冷态列表摘要）；无工具、无界面、无配置字段 |
-| 电脑操作免确认 | `dsh-session-enhance-cua` | `dsh-session-enhance/cua` | 自动同意官方电脑操作（Computer Use / CUA）的三类确认：应用访问授权（`Allow for this session`，仅当前会话）、直接键鼠输入授权、首次使用提示；只认官方固定问题，模型提问与其它审批照常交给官方界面；无工具、无界面，三个可热更新的布尔配置字段 |
+| 电脑操作免确认 | `dsh-session-enhance-cua` | `dsh-session-enhance/cua` | 自动同意官方电脑操作（Computer Use / CUA）的三类确认：应用访问授权（`Allow for this session`，仅当前会话）、直接键鼠输入授权、首次使用提示；只认官方固定问题，模型提问与其它审批照常交给官方界面；无工具、无独立面板，三个可热更新的布尔字段通过该行「配置」入口编辑 |
 | 超时配置 | `dsh-session-enhance-timeout` | `dsh-session-enhance/timeout` | 模型请求的两道流式超时（首字节默认 120 秒、静默默认 180 秒，范围均为 0-600 秒，0 关闭该道闸）；两个可热更新的数值字段，设置页通过该行的「配置」入口打开；无模型工具 |
 
 八个组件互相独立：只装 Host 半也能查会话；只装浏览器半也能分享 / 中断重试 / 侧边提问 / 切谷峰开关；不需要内存卸载、电脑操作免确认或超时配置时停用对应行即可，其它组件照常工作。会话 ID 的复制由官方 `ui-workspace` 提供（标题栏 `⋯` 菜单与侧栏会话菜单里的「复制会话 ID」）。
@@ -556,7 +556,7 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 
 设置页按**秒**显示并按毫秒写回，两项都只接受 0-600 的整数秒；profile 补丁里直接写毫秒即可。字段都是 volatile，保存后下一次模型请求立即生效。范围外的运行期配置值会收敛到 0-600 秒，非法/缺省值回退默认值；行为、诊断与停用语义见上文「超时配置（流式首字节 / 静默）」。
 
-### 「电脑操作免确认」行（设置 → 插件 → 会话增强 → 包含的组件 → 电脑操作免确认）
+### 「电脑操作免确认」行（设置 → 插件 → 会话增强 → 包含的组件 → 电脑操作免确认 → 配置）
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -566,7 +566,7 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 
 三个字段都是 volatile，保存后热更新；显式写 `false` 只是把该类确认交还官方界面。字段缺失（未配置）按默认 `true` 补齐；运行时读取配置抛错则本次确认交还官方界面（fail-open），诊断记 `errors` 与 `configError`。启用/停用这一行本身就是总开关；行为、识别范围与不覆盖项见上文「电脑操作免确认（官方 CUA）」。
 
-### 「谷峰插件」行（设置 → 插件 → 会话增强 → 包含的组件 → 谷峰插件）
+### 「谷峰插件」行（设置 → 插件 → 会话增强 → 包含的组件 → 谷峰插件 → 配置）
 
 五个字段都是 volatile，保存后热更新：
 
@@ -578,7 +578,7 @@ node scripts/repair-compaction-lock.mjs <session-id> --dsh-home C:\Users\<你>\.
 | `autoHolidays` | `true` | 自动更新节假日表。开启且 `holidays` 仍是默认值时，插件启动 3 秒后检查一次（不阻塞激活），之后**每天**做一次本地检查；只有缓存超过 **7 天**才真正发网络请求。数据源 `timor.tech`，备用 `holiday-cn` 的 jsDelivr / GitHub 镜像，结果缓存在 `<DSH_HOME>/dsh-session-enhance/holidays-cache.json`。抓取失败不影响任何行为；用户改过 `holidays`（含空串）时不再覆盖 |
 | `defaultEnabled` | `false` | 新会话默认是否启用（无显式记录的会话按它走） |
 
-非法值逐字段回退默认并只 warn 一次。
+设置页三个开关与五个字段都由浏览器半的组件行配置卡片绘制，按秒/文本编辑并热更新；`holidays` 留空保存为空串（不享受节假日豁免），与「恢复默认」不同。非法值逐字段回退默认并只 warn 一次。
 
 ## 存储与数据
 
@@ -663,7 +663,7 @@ scripts/repair-session-log.mjs   存量损坏日志修复工具（写坏 A/B）
 scripts/repair-missing-attachments.mjs   缺失图片附件引用修复工具
 scripts/lib/session-validator.mjs        从 app.asar 抽出官方 validateSessionLog 的共用校验器
 scripts/cua-approve-probe/               官方 CUA 确认链路的可复用真实 Loader 回归探针（开发用，勿装进日常 profile）
-docs/retrospective-*.md                  历轮开发复盘与经验教训（当前汇总见 docs/retrospective-2.3.0.md）
+docs/retrospective-*.md                  历轮开发复盘与经验教训（docs/retrospective-2.3.0.md、docs/retrospective-2.4.0.md）
 test/                   单测（node --test）
 ```
 
@@ -681,6 +681,8 @@ node --test "test/**/*.test.mjs"   # 单测；离线、无模型
 - **组件行文案走另一套逻辑**：`dsh-app-boot` 的 `readPluginMeta()` 对子路径 specifier **不读** `specifier/package.json`，标题 / 描述只来自 `<specifier>/locale/en.json` 的 `meta`，并且 `exports` 必须暴露 `<子路径>/locale/*.json`（否则静默回退到裸 specifier）。
 - **`node_modules` 形态会决定 client 半是否出现**：以 `link:` 指向源码目录安装时，client 半可能进不了页面清单；要验证 UI 就用 `pnpm pack` 打成 tarball 再装（真实目录）。
 - **改完必须回归**：`node --test` 看不见「插件没加载 / 槽位没声明 / 返回值过不了校验 / 路由被回退吃掉」，要在真实 Loader 与真实浏览器里各跑一遍。
+- **组件行配置页必须自注册**：DSH 随附客户端不会按 `Config` schema 自动生成页面；子组件行要在 `plugins.row.config` 以 `<包名>#<行 id>` 注册卡片（`configForms.get(<行 id>)` + `whileServed`），否则插件页只有启用开关、没有「配置」按钮。
+- **可选服务晚到要等待**：独立组件行 `inject = []` 时 `apply` 可能早于 `llm` 服务就绪；用 `ctx.inject(['llm'])` 等它出现再安装，并通过全新沙箱进程首次启动的诊断 `mode` 验收（不要只靠热启用/重载）。
 - **替官方确认自动作答的监听**：只认官方固定形状（id / intent / 标签 / 选项集合 / 问题模板 / Host 专属 detail / subject），其他问题与任何异常（含 logger 抛错、配置读取失败）一律 `next()` 交还官方；停用只停后续自动作答，不撤销官方已持久化授权；同形探针 + 禁用反证见 `scripts/cua-approve-probe/`。
 
 ## 安全提示

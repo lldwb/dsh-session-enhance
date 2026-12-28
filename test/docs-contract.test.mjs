@@ -167,6 +167,14 @@ test('复盘文档与可复用 CUA 回归探针随包存在，探针可移植且
   assert.ok(existsSync(path.join(ROOT, doc240)), `缺少复盘文档 ${doc240}`);
   assert.ok(readFileSync(path.join(ROOT, doc240), 'utf8').length > 2000, '2.4.0 复盘文档不应是空壳');
   assert.ok(readme.includes('docs/retrospective-2.4.0.md'), 'README 应指向 2.4.0 复盘文档');
+  const doc242 = 'docs/retrospective-2.4.2.md';
+  assert.ok(existsSync(path.join(ROOT, doc242)), `缺少复盘文档 ${doc242}`);
+  const body242 = readFileSync(path.join(ROOT, doc242), 'utf8');
+  assert.ok(body242.length > 2000, '2.4.2 复盘文档不应是空壳');
+  for (const anchor of ['agent/request-finish', 'inputTokens', '<recent-messages>', 'CONTEXT_WINDOW_EXCEEDED', '下一轮适配检查表']) {
+    assert.ok(body242.includes(anchor), `2.4.2 复盘缺少锚点 ${anchor}`);
+  }
+  assert.ok(readme.includes('docs/retrospective-2.4.2.md'), 'README 应指向 2.4.2 复盘文档');
   assert.ok(readme.includes('scripts/cua-approve-probe'), 'README 开发说明应提及可复用探针');
 
   // 探针文件齐全

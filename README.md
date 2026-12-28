@@ -659,7 +659,7 @@ scripts/repair-session-log.mjs   存量损坏日志修复工具（写坏 A/B）
 scripts/repair-missing-attachments.mjs   缺失图片附件引用修复工具
 scripts/lib/session-validator.mjs        从 app.asar 抽出官方 validateSessionLog 的共用校验器
 scripts/cua-approve-probe/               官方 CUA 确认链路的可复用真实 Loader 回归探针（开发用，勿装进日常 profile）
-docs/retrospective-*.md                  历轮开发复盘与经验教训（docs/retrospective-2.3.0.md、docs/retrospective-2.4.0.md）
+docs/retrospective-*.md                  历轮开发复盘与经验教训（docs/retrospective-2.3.0.md、docs/retrospective-2.4.0.md、docs/retrospective-2.4.2.md）
 test/                   单测（node --test）
 ```
 
